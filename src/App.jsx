@@ -1,31 +1,124 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { bytes } from './lib/format.js'
-import { useStore, useDevice, useView, TABS } from './store.js'
+import { useStore, useDevice, useView, entryRoute, TABS } from './store.js'
+import { followSystem } from './lib/theme.js'
+import { useRoute, navigate } from './lib/route.js'
+import { sampleById } from './samples.js'
 import Overview from './components/Overview.jsx'
 import Segments from './components/Segments.jsx'
 import Allocations from './components/Allocations.jsx'
-import Timeline from './components/Timeline.jsx'
 import Structure from './components/Structure.jsx'
 import History from './components/History.jsx'
 import SamplePicker from './components/SamplePicker.jsx'
+import Sidebar from './components/Sidebar.jsx'
+
+// Example fetches in flight, so a re-run effect (StrictMode, or the list
+// changing under it) does not fetch the same file twice.
+const fetching = new Map()
+
+function openExample(sample, tab) {
+  if (!fetching.has(sample.id)) {
+    const job = (async () => {
+      const { add } = useStore.getState()
+      try {
+        useStore.setState({ loading: sample.title, error: null })
+        const res = await fetch(`${import.meta.env.BASE_URL}samples/${sample.file}`)
+        if (!res.ok) { throw new Error(`the server returned ${res.status}`) }
+        const buffer = await res.arrayBuffer()
+        // Land on the view this example is interesting in, unless the link said.
+        await add({ name: sample.file, buffer }, { exampleId: sample.id, title: sample.title, tab: tab ?? sample.look })
+      } catch (err) {
+        useStore.setState({ loading: null, error: `${sample.title}: ${err.message}` })
+      } finally {
+        fetching.delete(sample.id)
+      }
+    })()
+    fetching.set(sample.id, job)
+  }
+}
 
 export default function App() {
-  const { model, fileName, fileBytes, parseMs, error, loading, tab } = useStore()
-  const load = useStore((s) => s.load)
-  const clear = useStore((s) => s.clear)
+  const { model, fileName, fileBytes, parseMs, error, loading, tab, snapshots, activeId } = useStore()
+  const add = useStore((s) => s.add)
+  const remove = useStore((s) => s.remove)
+  const activate = useStore((s) => s.activate)
   const setTab = useStore((s) => s.setTab)
+  const dismissError = useStore((s) => s.dismissError)
+  const theme = useStore((s) => s.theme)
+  const setTheme = useStore((s) => s.setTheme)
+  const toggleTheme = useStore((s) => s.toggleTheme)
+  useEffect(() => followSystem((t) => setTheme(t)), [setTheme])
+  const route = useRoute()
   const device = useDevice()
   const view = useView()
   const input = useRef(null)
+  const [sidebarOpen, setSidebarOpen] = useState(
+    () => typeof matchMedia !== 'function' || matchMedia('(min-width: 900px)').matches,
+  )
+  const showSidebar = sidebarOpen && snapshots.length > 0
+  const active = !!model && !!device && (route.page === 'example' || route.page === 'snapshot')
+
+  // The URL says which snapshot is shown; the store follows it. An example
+  // that is not open yet is fetched; a file id that is not open (the page was
+  // reloaded, and files are not kept) goes back to the start.
+  useEffect(() => {
+    if (route.page === 'example') {
+      const sample = sampleById(route.id)
+      if (!sample) { navigate('#/examples', { replace: true }); return }
+      const have = snapshots.find((e) => e.exampleId === sample.id)
+      if (!have) { activate(null); openExample(sample, route.tab); return }
+      activate(have.id)
+    } else if (route.page === 'snapshot') {
+      const have = snapshots.find((e) => e.id === route.id)
+      if (!have) { navigate('#/', { replace: true }); return }
+      activate(have.id)
+    } else {
+      activate(null)
+      return
+    }
+    if (route.tab && TABS.includes(route.tab)) { setTab(route.tab) }
+  }, [route, snapshots, activate, setTab])
+
+  // ...and the URL follows the tab, rewriting the entry rather than adding
+  // one, so Back leaves the snapshot instead of walking its tabs.
+  useEffect(() => {
+    const e = useStore.getState().snapshots.find((x) => x.id === activeId)
+    if (e) { navigate(entryRoute(e, tab), { replace: true }) }
+  }, [activeId, tab])
+
+  useEffect(() => {
+    document.title = active ? `${fileName} — oomscope` : 'oomscope — see what your PyTorch memory snapshot is holding'
+  }, [active, fileName])
+
   // Views that are one graph or one table fit the window and scroll inside
   // themselves; the rest scroll the page. (The timeline sizes its chart to the
   // window itself and keeps the page scroll for what is pinned under it.)
-  const fit = !!model && !!device && (tab === 'structure' || tab === 'allocations' || tab === 'history')
+  const fit = active && (tab === 'structure' || tab === 'allocations' || tab === 'history')
 
-  // Dropping a file anywhere on the page is the whole interaction, so catch it
-  // on the window rather than only on the drop zone -- once a snapshot is open
-  // the zone is gone, but dropping another file should still work.
+  /** Read every file given, then show the last one that parsed. */
+  const openFiles = useCallback(async (files) => {
+    let last = null
+    for (const f of files) {
+      const id = await add(f)
+      if (id) { last = id }
+    }
+    if (last) { navigate({ page: 'snapshot', id: last }) }
+  }, [add])
+
+  const close = useCallback((id) => {
+    const list = useStore.getState().snapshots
+    const i = list.findIndex((e) => e.id === id)
+    const wasActive = useStore.getState().activeId === id
+    remove(id)
+    if (!wasActive) { return }
+    // Show its neighbour, or the start page when it was the last one.
+    const next = list[i + 1] ?? list[i - 1]
+    navigate(next ? entryRoute(next) : '#/', { replace: true })
+  }, [remove])
+
+  // Dropping files anywhere on the page opens them, so catch it on the
+  // window rather than only on the drop zone.
   const [over, setOver] = useState(false)
   useEffect(() => {
     const onOver = (e) => { e.preventDefault(); setOver(true) }
@@ -33,8 +126,8 @@ export default function App() {
     const onDrop = (e) => {
       e.preventDefault()
       setOver(false)
-      const f = e.dataTransfer?.files?.[0]
-      if (f) { load(f) }
+      const fs = [...(e.dataTransfer?.files ?? [])]
+      if (fs.length) { openFiles(fs) }
     }
     window.addEventListener('dragover', onOver)
     window.addEventListener('dragleave', onLeave)
@@ -44,81 +137,121 @@ export default function App() {
       window.removeEventListener('dragleave', onLeave)
       window.removeEventListener('drop', onDrop)
     }
-  }, [load])
+  }, [openFiles])
 
   const pick = useCallback((e) => {
-    const f = e.target.files?.[0]
-    if (f) { load(f) }
-    e.target.value = '' // let the same file be re-picked after a clear
-  }, [load])
+    const fs = [...(e.target.files ?? [])]
+    if (fs.length) { openFiles(fs) }
+    e.target.value = '' // let the same file be re-picked
+  }, [openFiles])
+  const choose = () => input.current?.click()
 
   return (
     <div className={`app${fit ? ' fit' : ''}`}>
       <header className="top">
-        <div className="brand">
+        {snapshots.length > 0 && (
+          <button
+            className={`btn icon sb-toggle${sidebarOpen ? ' on' : ''}`}
+            onClick={() => setSidebarOpen((o) => !o)}
+            title={sidebarOpen ? 'Hide open snapshots' : 'Show open snapshots'}
+            aria-label={sidebarOpen ? 'Hide open snapshots' : 'Show open snapshots'}
+            aria-expanded={sidebarOpen}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" />
+            </svg>
+          </button>
+        )}
+        <a className="brand" href="#/">
           <Mark />
           oom<span>scope</span>
-        </div>
+        </a>
         <div className="tagline">see what your PyTorch memory snapshot is actually holding</div>
         <div className="spacer" />
-        {model && (
+        {active && (
           <div className="filebar">
             <span className="name mono">{fileName}</span>
             <span>{bytes(fileBytes)} · parsed in {parseMs.toFixed(0)} ms</span>
-            <button className="btn" onClick={() => input.current?.click()}>Open another</button>
-            <button className="btn" onClick={clear}>Close</button>
           </div>
         )}
+        <nav className="toplinks">
+          <a className={`btn${route.page === 'examples' ? ' on' : ''}`} href="#/examples">Examples</a>
+          <button className="btn" onClick={choose}>Open snapshot</button>
+          <ThemeToggle theme={theme} onToggle={toggleTheme} />
+        </nav>
       </header>
 
       <input
         ref={input}
         type="file"
+        multiple
         accept=".pickle,.pkl,application/octet-stream"
         onChange={pick}
         style={{ display: 'none' }}
       />
 
-      {error && (
-        <div className="err">
-          <b>Could not read that file.</b> {error}
+      <div className={`body${showSidebar ? ' with-sidebar' : ''}`}>
+        {showSidebar && <Sidebar onAdd={choose} onRemove={close} />}
+
+        <div className="main">
+          {error && (
+            <div className="err">
+              <button className="x" onClick={dismissError} aria-label="Dismiss">×</button>
+              <b>Could not open that snapshot.</b> {error}
+              {route.page === 'example' && <> <a href="#/examples">Back to the examples</a>.</>}
+            </div>
+          )}
+
+          {loading && <div className="card loading">Reading {loading}…</div>}
+
+          {!loading && route.page === 'home' && <DropZone over={over} onPick={choose} />}
+
+          {!loading && route.page === 'examples' && <Examples />}
+
+          {!loading && active && (
+            <>
+              <div className="tabs">
+                {TABS.map((t) => (
+                  <button key={t} className={t === tab ? 'on' : ''} onClick={() => setTab(t)}>
+                    {t}
+                  </button>
+                ))}
+                {model.devices.length > 1 && <DevicePicker model={model} />}
+              </div>
+
+              {device.pools.length > 0 && <PoolPicker device={device} />}
+
+              <main className="view">
+                {tab === 'overview' && <Overview device={view} model={model} />}
+                {tab === 'segments' && <Segments device={view} />}
+                {tab === 'structure' && <Structure device={view} />}
+                {tab === 'allocations' && <Allocations device={view} />}
+                {tab === 'history' && <History device={view} />}
+              </main>
+            </>
+          )}
+
+          <footer>
+            <span className="spacer" style={{ flex: 1 }} />
+            <a href="https://github.com/kapilsh/oomscope">source</a>
+            <a href="https://www.kapilsharma.dev/">kapilsharma.dev</a>
+          </footer>
         </div>
-      )}
-
-      {loading && <div className="card">Reading snapshot…</div>}
-
-      {!model && !loading && <DropZone over={over} onPick={() => input.current?.click()} />}
-
-      {model && device && (
-        <>
-          <div className="tabs">
-            {TABS.map((t) => (
-              <button key={t} className={t === tab ? 'on' : ''} onClick={() => setTab(t)}>
-                {t}
-              </button>
-            ))}
-            {model.devices.length > 1 && <DevicePicker model={model} />}
-          </div>
-
-          {device.pools.length > 0 && <PoolPicker device={device} />}
-
-          <main className="view">
-            {tab === 'overview' && <Overview device={view} model={model} />}
-            {tab === 'segments' && <Segments device={view} />}
-            {tab === 'structure' && <Structure device={view} />}
-            {tab === 'allocations' && <Allocations device={view} />}
-            {tab === 'timeline' && <Timeline device={view} />}
-            {tab === 'history' && <History device={view} />}
-          </main>
-        </>
-      )}
-
-      <footer>
-        <span className="spacer" style={{ flex: 1 }} />
-        <a href="https://github.com/kapilsh/oomscope">source</a>
-        <a href="https://www.kapilsharma.dev/">kapilsharma.dev</a>
-      </footer>
+      </div>
     </div>
+  )
+}
+
+function Examples() {
+  return (
+    <section className="examples">
+      <h2>Example snapshots</h2>
+      <p className="sub">
+        Real captures (one labelled synthetic), each showing one kind of memory problem or one
+        awkward snapshot. Every example has its own link, so you can share the one you are looking at.
+      </p>
+      <SamplePicker />
+    </section>
   )
 }
 
@@ -128,6 +261,31 @@ export default function App() {
  * so it scales with the type around it; the two are the same artwork, so a
  * change to one belongs in the other.
  */
+function ThemeToggle({ theme, onToggle }) {
+  const next = theme === 'light' ? 'dark' : 'light'
+  return (
+    <button
+      className="btn theme-toggle"
+      onClick={onToggle}
+      title={`Switch to ${next} mode`}
+      aria-label={`Switch to ${next} mode`}
+    >
+      {theme === 'light' ? (
+        // moon
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" />
+        </svg>
+      ) : (
+        // sun
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8" />
+        </svg>
+      )}
+    </button>
+  )
+}
+
 function Mark() {
   return (
     <svg className="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
@@ -214,8 +372,9 @@ torch.cuda.memory.<span className="k">_record_memory_history</span>(enabled=None
         </div>
       </div>
 
-      <div className="or">Or, Open one of these example traces to get started</div>
-      <SamplePicker />
+      <p className="or">
+        No snapshot to hand? <a href="#/examples">Open one of the examples</a>.
+      </p>
     </>
   )
 }

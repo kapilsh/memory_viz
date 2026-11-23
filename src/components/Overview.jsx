@@ -1,13 +1,14 @@
 import { bytes, pct, count } from '../lib/format.js'
 import { useStore } from '../store.js'
 import Meta from './Meta.jsx'
+import Timeline from './Timeline.jsx'
 
 function Tile({ k, v, n, tone }) {
   return (
     <div className={`tile ${tone ?? ''}`}>
       <div className="k">{k}</div>
       <div className="v num">{v}</div>
-      {n && <div className="n">{n}</div>}
+      {n && <div className="n" title={n}>{n}</div>}
     </div>
   )
 }
@@ -17,6 +18,7 @@ export default function Overview({ device, model }) {
   const tl = device.timeline
   const setTab = useStore((st) => st.setTab)
   const setPool = useStore((st) => st.setPool)
+  const showHistory = useStore((st) => st.showHistory)
 
   // Fragmentation only means anything once there is a meaningful amount of
   // free-but-reserved memory. 90% of 4 MiB is not a problem worth a red tile.
@@ -24,10 +26,14 @@ export default function Overview({ device, model }) {
   const fragTone = !fragMatters ? '' : s.fragmentation > 0.8 ? 'bad' : s.fragmentation > 0.5 ? 'warn' : ''
   const utilTone = s.utilisation > 0.8 ? 'good' : s.utilisation < 0.5 ? 'warn' : ''
 
+  // One page for "what happened": the end-state numbers as one row, then the
+  // trace, then everything that explains them. The chart sits as high as it
+  // can, because it is what the eye goes to first.
   return (
     <>
       {device.pool && <PoolScope pool={device.pool} onAll={() => setPool(null)} />}
 
+      <div className="tiles-cap">At snapshot time</div>
       <div className="tiles">
         <Tile
           k="Reserved"
@@ -68,6 +74,8 @@ export default function Overview({ device, model }) {
         />
       </div>
 
+      {tl.hasTrace && <Timeline device={device} />}
+
       <div className="card">
         <h3>Where the reserved memory went</h3>
         <p className="sub">
@@ -85,7 +93,7 @@ export default function Overview({ device, model }) {
         </div>
       </div>
 
-      <Diagnosis device={device} onTab={setTab} />
+      <Diagnosis device={device} onTab={setTab} onHistory={showHistory} />
 
       {device.pools.length > 0 && <Pools pools={device.pools} current={device.pool} onPick={setPool} />}
 
@@ -113,6 +121,8 @@ export default function Overview({ device, model }) {
           )}
         </div>
       )}
+
+      {!tl.hasTrace && <Timeline device={device} />}
 
       {model.allocatorSettings && (
         <div className="card">
@@ -234,7 +244,7 @@ function formatSetting(v) {
  * The part that earns the tool its name: read the numbers and say, in words,
  * what they mean. Each finding names the evidence so it can be argued with.
  */
-function Diagnosis({ device, onTab }) {
+function Diagnosis({ device, onTab, onHistory }) {
   const s = device.stats
   const tl = device.timeline
   const findings = []
@@ -244,8 +254,9 @@ function Diagnosis({ device, onTab }) {
     findings.push({
       tone: 'bad',
       title: `${tl.oomEvents.length} OOM event${tl.oomEvents.length > 1 ? 's' : ''} in the trace`,
-      body: `The last one asked for ${bytes(worst.size)} with ${worst.deviceFree != null ? `${bytes(worst.deviceFree)} free on the device` : 'no room left'}. The timeline marks where they fired.`,
-      tab: 'timeline',
+      body: `The last one asked for ${bytes(worst.size)} with ${worst.deviceFree != null ? `${bytes(worst.deviceFree)} free on the device` : 'no room left'}. The timeline above marks where they fired. Click to see the allocator's state when the last one did.`,
+      tab: 'history',
+      at: worst.index,
     })
   }
 
@@ -323,19 +334,19 @@ function Diagnosis({ device, onTab }) {
     findings.push({
       tone: 'good',
       title: 'Nothing obviously wrong',
-      body: `${pct(s.utilisation)} of reserved memory is live, and the largest free block is ${bytes(s.largestFreeBlock)}. If you are here because of an OOM, check the timeline for the peak rather than this end state.`,
-      tab: 'timeline',
+      body: `${pct(s.utilisation)} of reserved memory is live, and the largest free block is ${bytes(s.largestFreeBlock)}. If you are here because of an OOM, look for the peak in the timeline above rather than at this end state.`,
+      tab: null,
     })
   }
 
   return (
     <div className="card">
       <h3>What this looks like</h3>
-      <p className="sub">Read off the numbers above. Click a finding to jump to the view that shows it.</p>
+      <p className="sub">Read off the numbers at the top. Click a finding to jump to the view that shows it.</p>
       <table>
         <tbody>
           {findings.map((f, i) => (
-            <tr key={i} className="click" onClick={() => onTab(f.tab)}>
+            <tr key={i} className={f.tab ? 'click' : ''} onClick={f.tab ? () => (f.at != null ? onHistory(f.at) : onTab(f.tab)) : undefined}>
               <td style={{ width: 4, padding: 0 }}>
                 <div style={{
                   width: 3, height: '100%', minHeight: 34, borderRadius: 2,

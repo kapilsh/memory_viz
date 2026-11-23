@@ -444,3 +444,109 @@ export function rangeMax(series, a, b) {
   }
   return mx
 }
+
+// ---- the visible window, shared by the chart and the overview strip -------
+
+/** Events; narrower than this and a pixel column is mostly one event. */
+export const MIN_SPAN = 16
+
+/** Keep a view inside the trace and no narrower than MIN_SPAN events. */
+export function clampView(n, x0, x1) {
+  const span = Math.min(n, Math.max(Math.min(MIN_SPAN, n), x1 - x0))
+  const lo = Math.min(Math.max(0, x0), n - span)
+  return { x0: lo, x1: lo + span }
+}
+
+/**
+ * Which part of the strip's window a press at event `e` grabs: an edge (within
+ * `slop` events of it), the window itself, or the strip outside it. While
+ * the window is the whole trace there is nothing to pan, so a press inside it
+ * starts a new range.
+ *
+ * @returns {'l'|'r'|'move'|'new'}
+ */
+export function stripGrab(view, e, slop, n) {
+  const dl = Math.abs(e - view.x0), dr = Math.abs(e - view.x1)
+  if (view.x0 <= 0 && view.x1 >= n && dl > slop && dr > slop) { return 'new' }
+  if (dl <= slop && dl <= dr) { return 'l' }
+  if (dr <= slop) { return 'r' }
+  if (e > view.x0 && e < view.x1) { return 'move' }
+  return 'new'
+}
+
+/**
+ * The view while dragging on the overview strip: from the view and event the
+ * drag started at (`v0`, `e0`) to the event under the pointer now (`e`).
+ * An edge resizes, the window pans, and outside it a new range is drawn.
+ */
+export function stripDrag(kind, v0, e0, e, n) {
+  const min = Math.min(MIN_SPAN, n)
+  // An edge stops at the trace's end and at MIN_SPAN from the other edge,
+  // which stays where it was.
+  if (kind === 'l') { return clampView(n, Math.max(0, Math.min(e, v0.x1 - min)), v0.x1) }
+  if (kind === 'r') { return clampView(n, v0.x0, Math.min(n, Math.max(e, v0.x0 + min))) }
+  if (kind === 'move') { return clampView(n, v0.x0 + (e - e0), v0.x1 + (e - e0)) }
+  return clampView(n, Math.min(e0, e), Math.max(e0, e))
+}
+
+/** A click (no drag) on the strip: centre the window there, same width. */
+export function stripCentre(v0, e, n) {
+  const span = v0.x1 - v0.x0
+  return clampView(n, e - span / 2, e + span / 2)
+}
+
+// ---- search ---------------------------------------------------------------
+
+/**
+ * The bands a search box query picks out, as memory_viz's address and frame
+ * search does. A query shaped like an address (`0x…`, or a long hex string)
+ * matches a band whose address contains it, or whose bytes it falls inside,
+ * so an address copied from an error finds the allocation that held it.
+ * Anything else is looked for, case-insensitively, in every frame of the
+ * band's stack (file, line, function, FX node) and in its user metadata.
+ *
+ * @returns {null | {hits: Uint8Array, count: number, bytes: number, order: Int32Array}}
+ *   null for an empty query; `order` lists the hits by when they were made.
+ */
+export function searchSlots(m, query) {
+  const q = String(query ?? '').trim().toLowerCase()
+  if (!q) { return null }
+  const hits = new Uint8Array(m.count)
+  const isAddr = /^0x[0-9a-f]+$/.test(q) || /^[0-9a-f]{8,}$/.test(q)
+  let count = 0, bytes = 0
+
+  if (isAddr) {
+    const hex = q.replace(/^0x/, '')
+    const at = Number.parseInt(hex, 16)
+    for (let s = 0; s < m.count; s++) {
+      const src = m.src[s]
+      const a = src.addr ?? src.block?.address ?? src.segment?.address
+      if (a == null) { continue }
+      if (a.toString(16).includes(hex) || (at >= a && at < a + m.size[s])) { hits[s] = 1 }
+    }
+  } else {
+    // A stack is mostly frames other stacks share, so each distinct frame is
+    // tested once.
+    const seen = new Map()
+    const frameHit = (f) => {
+      let v = seen.get(f)
+      if (v === undefined) {
+        v = `${f.filename ?? ''}:${f.line ?? ''} ${f.name ?? ''} ${f.fx_node_name ?? ''} ${f.fx_node_target ?? ''}`.toLowerCase().includes(q)
+        seen.set(f, v)
+      }
+      return v
+    }
+    for (let s = 0; s < m.count; s++) {
+      const src = m.src[s]
+      const meta = (typeof src.user_metadata === 'string' && src.user_metadata) || src.block?.metadata || src.segment?.metadata || ''
+      if ((meta && meta.toLowerCase().includes(q)) || framesOf(src).some(frameHit)) { hits[s] = 1 }
+    }
+  }
+
+  const order = []
+  for (let s = 0; s < m.count; s++) {
+    if (hits[s]) { count++; bytes += m.size[s]; order.push(s) }
+  }
+  order.sort((a, b) => m.start[a] - m.start[b] || a - b)
+  return { hits, count, bytes, order: Int32Array.from(order) }
+}

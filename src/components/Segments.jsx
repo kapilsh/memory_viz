@@ -53,8 +53,8 @@ export default function Segments({ device }) {
         <h3>Segment map</h3>
         <p className="sub">
           Each row is one segment the allocator took from <code>cudaMalloc</code>, drawn to scale
-          across its own width. Green is a live tensor, dark is free space the allocator is holding.
-          A row that is mostly dark with green specks is a segment that cannot be released and
+          across its own width. Green is a live tensor, grey is free space the allocator is holding.
+          A row that is mostly grey with green specks is a segment that cannot be released and
           cannot be usefully reused. Click any block for its allocation stack.
         </p>
         <div className="legend" style={{ marginBottom: 14 }}>

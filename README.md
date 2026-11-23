@@ -7,9 +7,15 @@
 Drop in the `.pickle` from `torch.cuda.memory._dump_snapshot()` and get the answer to the
 question you opened it with: **why is the allocator holding 40 GiB when my tensors are 12?**
 
-Nothing to hand? The landing page ships fifteen real captures to pick from — a leak, a
-fragmented heap, a genuine OOM, the same run with `expandable_segments` on, CUDA graphs,
-`MemPool`s and pools named with `user_metadata` — each opening on the view it is interesting in.
+Nothing to hand? **[Examples](https://www.kapilsharma.dev/oomscope/#/examples)** has sixteen
+real captures to pick from — a leak, a fragmented heap, a genuine OOM, the same run with
+`expandable_segments` on, CUDA graphs, `MemPool`s and pools named with `user_metadata` — each
+with its own link (`#/example/oom`, say), opening on the view it is interesting in.
+
+Open as many snapshots as you like: each one you open or drop joins a sidebar, and switching
+between them keeps the tab, device and pool you were on in each. The URL follows along
+(`#/example/oom/timeline`), so Back and Forward move between snapshots and an example's link can
+be shared. A file you opened yourself is only kept for that browser tab.
 
 Everything runs in the browser. The file is never uploaded, and nothing inside it is executed.
 
@@ -17,11 +23,11 @@ Everything runs in the browser. The file is never uploaded, and nothing inside i
 
 | View | What it answers |
 | --- | --- |
-| **Overview** | Reserved vs. allocated vs. stranded, and a plain-language read of what those numbers mean — fragmentation, rounding waste, small-pool memory your activations can never use. |
-| **Segments** | The memory map: every segment `cudaMalloc` handed over, drawn to scale, block by block. A row that is mostly dark with green specks is a segment that can neither be released nor reused. Click any block for the stack that allocated it. |
+| **Overview** | Where to start. Six end-state numbers in one row — reserved, allocated, utilisation, free-but-reserved, fragmentation, rounding waste — then the timeline right under them (below), then a plain-language read of what the numbers mean: fragmentation, rounding waste, small-pool memory your activations can never use. |
+| **Segments** | The memory map: every segment `cudaMalloc` handed over, drawn to scale, block by block. A row that is mostly grey with green specks is a segment that can neither be released nor reused. Click any block for the stack that allocated it. |
 | **Structure** | The allocator's own hierarchy as a graph: device → pool → free list (pool × large/small × stream, the set a request can actually reuse from) → segment → the line of code holding it. Heights are bytes, ribbons split live from cached. Click any node to follow its bytes through; a segment opens its blocks, a block its stack, a source every segment it pins. |
 | **Allocations** | Every live block grouped by the line in *your* code that made it. This is usually where the investigation ends. |
-| **Timeline** | Every allocation (or segment) over the recorded trace as its own band, stacked the way torch's `memory_viz` draws its active memory timeline, with reserved drawn over it and OOM events marked. A step up in reserved that never comes back down, while the stack stays flat, is fragmentation happening in front of you. Drag or ctrl/⌘-scroll to zoom; hover for the line or the full stack that made a band; click to pin it with its lifetime; colour by allocation or by source line. It is rasterised per pixel rather than drawn as one polygon per allocation, so a million-event trace stays interactive with nothing summarised away. Snapshots recorded with `compile_context=True` show the compiled region each band came from; with FX traces, the graph node and the model line behind generated code; for a backward-pass allocation, the forward-pass stack that created its tensor. |
+| **Overview: the timeline** | Every allocation (or segment) over the recorded trace as its own band, stacked the way torch's `memory_viz` draws its active memory timeline, with reserved drawn over it and OOM events marked. A step up in reserved that never comes back down, while the stack stays flat, is fragmentation happening in front of you. Drag or ctrl/⌘-scroll to zoom; or, as in `memory_viz`, use the whole-trace strip under the chart — drag across it to show that range, drag its window to pan or its edges to resize, and it follows whatever the chart is showing. Search by address (one inside a block finds the block) or by stack frame, file, function or metadata: what matches stays in colour, and Enter steps through the matches, pinning each. Hover for the line or the full stack that made a band; click to pin it with its lifetime; colour by allocation or by source line. It is rasterised per pixel rather than drawn as one polygon per allocation, so a million-event trace stays interactive with nothing summarised away. Snapshots recorded with `compile_context=True` show the compiled region each band came from; with FX traces, the graph node and the model line behind generated code; for a backward-pass allocation, the forward-pass stack that created its tensor. |
 | **History** | The allocator's state at any event, like `memory_viz`'s allocator state history: pick an event (or scrub the strip, or step with the arrow keys) and every segment and block is drawn as it stood right after it. Jump in from an OOM to see what was free, and in what pieces, when the request failed — or from a pinned band to see where it landed. Rebuilt in one backward pass from the snapshot, so stepping costs a scan, not a replay. |
 
 ## Private pools
@@ -143,7 +149,7 @@ timeline telling you how to record one, and that is not a failure.
 
 ### The sample snapshots
 
-`public/samples/` holds fifteen captures, regenerated by `scripts/make_test_snapshots.py`
+`public/samples/` holds sixteen captures, regenerated by `scripts/make_test_snapshots.py`
 (needs a GPU). They are chosen for the states a viewer has to survive, not just the
 photogenic ones — a snapshot with no trace, one whose trace ring buffer wrapped, and one with
 nothing allocated at all are the three that break naive parsers.
@@ -164,7 +170,7 @@ an environment that has it: `python scripts/make_test_snapshots.py named_pools`.
 The headline numbers on each card are measured from the files by
 `scripts/make_samples_manifest.mjs` into `src/samples.stats.json`, never typed by hand. CI
 regenerates it and fails on a diff, so a regenerated sample cannot leave a stale figure on the
-landing page.
+examples page.
 
 `scripts/check_snapshots.mjs` prints what every sample parses to — useful for picking which one
 to open when working on a particular view.

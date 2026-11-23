@@ -125,3 +125,62 @@ for (const f of readdirSync(SAMPLES).filter((x) => x.endsWith('.pickle'))) {
     }
   })
 }
+
+test('the overview strip: grabbing, dragging and clicking its window', async () => {
+  const { stripGrab, stripDrag, stripCentre, MIN_SPAN } = await import('../src/lib/allocTimeline.js')
+  const n = 1000
+  const v = { x0: 200, x1: 400 }
+  assert.equal(stripGrab(v, 203, 6, n), 'l')
+  assert.equal(stripGrab(v, 397, 6, n), 'r')
+  assert.equal(stripGrab(v, 300, 6, n), 'move')
+  assert.equal(stripGrab(v, 700, 6, n), 'new')
+  assert.equal(stripGrab({ x0: 0, x1: 4 }, 2, 6, n), 'l', 'a sliver grabs its nearer edge')
+  assert.equal(stripGrab({ x0: 0, x1: n }, 500, 6, n), 'new', 'nothing to pan when the window is everything')
+  assert.equal(stripGrab({ x0: 0, x1: n }, 997, 6, n), 'r', 'but its edges still resize it')
+
+  // Drawing a new range, in either direction.
+  assert.deepEqual(stripDrag('new', v, 600, 800, n), { x0: 600, x1: 800 })
+  assert.deepEqual(stripDrag('new', v, 800, 600, n), { x0: 600, x1: 800 })
+  // Panning keeps the width and stops at both ends.
+  assert.deepEqual(stripDrag('move', v, 300, 350, n), { x0: 250, x1: 450 })
+  assert.deepEqual(stripDrag('move', v, 300, 1000, n), { x0: 800, x1: 1000 })
+  assert.deepEqual(stripDrag('move', v, 300, -500, n), { x0: 0, x1: 200 })
+  // An edge moves alone, stops at the trace's end, and cannot cross the other.
+  assert.deepEqual(stripDrag('l', v, 200, 100, n), { x0: 100, x1: 400 })
+  assert.deepEqual(stripDrag('l', v, 200, -50, n), { x0: 0, x1: 400 })
+  assert.deepEqual(stripDrag('l', v, 200, 900, n), { x0: 400 - MIN_SPAN, x1: 400 })
+  assert.deepEqual(stripDrag('r', v, 400, 1200, n), { x0: 200, x1: 1000 })
+  assert.deepEqual(stripDrag('r', v, 400, 0, n), { x0: 200, x1: 200 + MIN_SPAN })
+  // A click centres the window where it landed, same width, inside the trace.
+  assert.deepEqual(stripCentre(v, 600, n), { x0: 500, x1: 700 })
+  assert.deepEqual(stripCentre(v, 990, n), { x0: 800, x1: 1000 })
+  // A trace shorter than MIN_SPAN is all one window.
+  assert.deepEqual(stripDrag('new', { x0: 0, x1: 5 }, 1, 2, 5), { x0: 0, x1: 5 })
+})
+
+test('search finds bands by address (contained or substring) and by stack frame', async () => {
+  const { searchSlots } = await import('../src/lib/allocTimeline.js')
+  const fr = (filename, line, name) => ({ filename, line, name })
+  const ev = [
+    { action: 'alloc', addr: 0x7f0000001000, size: 4096, frames: [fr('/app/train.py', 17, 'forward')] },
+    { action: 'alloc', addr: 0x7f0000002000, size: 512, frames: [fr('/app/model.py', 5, 'Attention.qkv')] },
+    { action: 'alloc', addr: 0x7f0000009000, size: 1024, frames: [fr('/app/train.py', 30, 'step')], user_metadata: 'phase=backward' },
+    { action: 'free_completed', addr: 0x7f0000002000, size: 512 },
+  ]
+  const m = buildAllocModel(ev, [], 'blocks')
+  const slotOf = (addr) => [...Array(m.count).keys()].find((s) => m.src[s].addr === addr)
+  const hit = (q) => { const r = searchSlots(m, q); return r ? [...r.order].map((s) => m.src[s].addr) : null }
+
+  assert.equal(searchSlots(m, '   '), null)
+  assert.deepEqual(hit('0x7f0000001800'), [0x7f0000001000], 'an address inside a block finds it')
+  assert.deepEqual(hit('7f0000002'), [0x7f0000002000], 'a bare hex prefix matches as a substring')
+  assert.deepEqual(hit('train.py'), [0x7f0000001000, 0x7f0000009000], 'file, in the order they were made')
+  assert.deepEqual(hit('ATTENTION'), [0x7f0000002000], 'case-insensitive function name')
+  assert.deepEqual(hit('train.py:30'), [0x7f0000009000], 'file:line')
+  assert.deepEqual(hit('backward'), [0x7f0000009000], 'user metadata')
+  assert.deepEqual(hit('nothing-like-this'), [])
+  const r = searchSlots(m, 'train.py')
+  assert.equal(r.count, 2)
+  assert.equal(r.bytes, 4096 + 1024)
+  assert.equal(r.hits[slotOf(0x7f0000002000)], 0)
+})

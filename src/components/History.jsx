@@ -156,7 +156,7 @@ function HistoryView({ device }) {
       <p className="sub">
         Every segment and block as it stood right after the event picked on the left — torch&apos;s
         {' '}<code>memory_viz</code> &ldquo;allocator state history&rdquo;. Step with the arrow keys, scrub the strip,
-        or jump here from an OOM or a pinned band on the Timeline. Rebuilt by undoing the trace from the snapshot.
+        or jump here from an OOM or a pinned band on the Overview's timeline. Rebuilt by undoing the trace from the snapshot.
       </p>
 
       <Strip models={models} n={n} t={t} ooms={device.timeline.oomEvents} onPick={go} />
@@ -331,6 +331,7 @@ function Strip({ models, n, t, ooms, onPick }) {
   const ref = useRef(null)
   const canvasRef = useRef(null)
   const [w, setW] = useState(0)
+  const theme = useStore((s) => s.theme) // the canvas reads its colours from CSS
   const H = 40
 
   useEffect(() => {
@@ -372,7 +373,7 @@ function Strip({ models, n, t, ooms, onPick }) {
     ctx.beginPath()
     for (let col = 0; col < W; col++) { const y = yOf(colR[col]); if (col === 0) { ctx.moveTo(0, y) } else { ctx.lineTo(col, y) } }
     ctx.stroke()
-  }, [models, n, w])
+  }, [models, n, w, theme])
 
   const pick = (e) => {
     const r = e.currentTarget.getBoundingClientRect()

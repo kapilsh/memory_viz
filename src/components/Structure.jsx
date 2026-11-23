@@ -22,8 +22,8 @@ const PAD = { t: 26, b: 8 }
 /**
  * The allocator as a graph: device -> pool -> free list -> segment -> the code
  * holding it. Column heights are bytes, and each ribbon is split into live
- * (green) and cached (dark), so the place free memory is stuck is the place
- * the dark ribbons pile up.
+ * (green) and cached (grey), so the place free memory is stuck is the place
+ * the grey ribbons pile up.
  *
  * Click any node to follow its bytes through the whole chain; the panel under
  * the graph then says what that node is, and links onward -- a segment to its
@@ -78,7 +78,7 @@ export default function Structure({ device }) {
       <p className="sub">
         How the caching allocator holds this memory, left to right: the device, the pools it is
         split into, the free lists inside each pool, the segments <code>cudaMalloc</code> returned,
-        and the lines of code holding them. Height is bytes. Green ribbons are live tensors, dark
+        and the lines of code holding them. Height is bytes. Green ribbons are live tensors, grey
         ones are cached free space — which a request can only reuse from the same free list.
         Click any node to follow it through.
       </p>

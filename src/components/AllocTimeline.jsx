@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 
 import { addr, bytes, bytesTick, count, duration } from '../lib/format.js'
 import { blameFrame, displayStack, frameKey, frameLabel, fxFrame, fxLabel, provenance } from '../lib/frames.js'
-import { describe, modelsFor, rangeMax, rasterize, slotColors } from '../lib/allocTimeline.js'
+import {
+  clampView, describe, MIN_SPAN, modelsFor, rangeMax, rasterize, searchSlots, slotColors, stripCentre, stripDrag, stripGrab,
+} from '../lib/allocTimeline.js'
 import { useStore } from '../store.js'
 import Stack from './Stack.jsx'
 import Meta from './Meta.jsx'
@@ -13,7 +15,8 @@ const PAD = { l: 62, r: 14, t: 12, b: 26 }
 const FIT_QUERY = '(min-width: 900px) and (min-height: 560px)'
 // Legend margin, card padding and page gutter under the chart.
 const BELOW_CHART = 10 + 16 + 14
-const MIN_SPAN = 16 // events; narrower than this and a column is mostly one event
+const STRIP_H = 48 // the whole-trace strip under the chart, css px
+const STRIP_GAP = 8
 
 
 const sourceKey = (frames) => frameKey(blameFrame(frames))
@@ -34,6 +37,11 @@ export default function AllocTimeline({ device, children }) {
   const overlay = models[mode === 'blocks' ? 'segments' : 'blocks'].totals
   const n = m.n
   const colors = useMemo(() => slotColors(m, colorBy, sourceKey), [m, colorBy])
+  // Address / frame search: what matches stays in colour, the rest steps back.
+  const [query, setQuery] = useState('')
+  const [hitAt, setHitAt] = useState(-1) // which match Enter last went to
+  const q = useDeferredValue(query)
+  const match = useMemo(() => searchSlots(m, q), [m, q])
 
   const [view, setView] = useState({ x0: 0, x1: n })
   const [size, setSize] = useState({ w: 0, h: 0 })
@@ -42,6 +50,7 @@ export default function AllocTimeline({ device, children }) {
   const [pinned, setPinned] = useState(null) // slot
   const [brush, setBrush] = useState(null) // { from, to } css px
   const showHistory = useStore((s) => s.showHistory)
+  const light = useStore((s) => s.theme) === 'light'
 
   const wrapRef = useRef(null)
   const legendRef = useRef(null)
@@ -87,7 +96,7 @@ export default function AllocTimeline({ device, children }) {
       const el = wrapRef.current
       if (!el || !mq.matches) { setFitH(null); return }
       const top = el.getBoundingClientRect().top + window.scrollY
-      const below = (legendRef.current?.offsetHeight ?? 24) + BELOW_CHART
+      const below = (legendRef.current?.offsetHeight ?? 24) + BELOW_CHART + STRIP_H + STRIP_GAP
       setFitH(Math.max(300, Math.floor(window.innerHeight - top - below)))
     }
     const id = requestAnimationFrame(measure)
@@ -154,21 +163,23 @@ export default function AllocTimeline({ device, children }) {
     const out = new Uint32Array(img.data.buffer)
     const { pix, ids } = frame.buf
     out.set(pix)
-    // A pinned band can be a sliver, so everything else steps back while one is.
+    // A pinned band can be a sliver, so everything else steps back while one
+    // is; with a search, everything that does not match steps back.
     const h = hoverSlot == null ? -1 : hoverSlot + 1
     const p = pinned == null ? -1 : pinned + 1
-    if (p > 0) {
+    const hits = match?.hits ?? null
+    if (p > 0 || h > 0 || hits) {
+      const dim = dimmer(light)
+      const pop = popper(light)
+      const kh = p > 0 ? 0.1 : 0.45
       for (let i = 0; i < ids.length; i++) {
         const id = ids[i]
-        if (id === p) { out[i] = lighten(out[i], 0.3) } else if (id === h) { out[i] = lighten(out[i], 0.1) } else if (id > 0) { out[i] = shade(out[i], 0.38) }
-      }
-    } else if (h > 0) {
-      for (let i = 0; i < ids.length; i++) {
-        if (ids[i] === h) { out[i] = lighten(out[i], 0.45) }
+        if (id === 0) { continue }
+        if (id === p) { out[i] = pop(out[i], 0.3) } else if (id === h) { out[i] = pop(out[i], kh) } else if (p > 0 || (hits && !hits[id - 1])) { out[i] = dim(out[i]) }
       }
     }
     ctx.putImageData(img, 0, 0)
-  }, [frame, hoverSlot, pinned])
+  }, [frame, hoverSlot, pinned, light, match])
 
   const y = (v) => PAD.t + (1 - v / (frame?.yMax || 1)) * plotH
   const xOfEvent = (i) => PAD.l + ((i - view.x0) / (view.x1 - view.x0)) * plotW
@@ -249,6 +260,27 @@ export default function AllocTimeline({ device, children }) {
     setMode(next)
     setHover(null)
     setPinned(null)
+    setHitAt(-1)
+  }
+
+  /** Step to the next (or previous) match: pin it and show its whole life. */
+  const stepMatch = (dir) => {
+    // What is typed, even if the deferred search has not caught up with it yet.
+    const found = q === query ? match : searchSlots(m, query)
+    if (!found || found.count === 0) { return }
+    const k = hitAt < 0 ? (dir > 0 ? 0 : found.count - 1) : (hitAt + dir + found.count) % found.count
+    const s = found.order[k]
+    setHitAt(k)
+    setPinned(s)
+    // Show its whole life when that is a part of the trace; one that lives
+    // through most of it is shown where it was made, its lifetime marked.
+    const a = Math.max(0, m.start[s]), b = Math.min(n, m.end[s] + 1)
+    if (b - a < n * 0.5) {
+      zoomTo(a, b)
+    } else {
+      const span = Math.max(MIN_SPAN * 4, n * 0.08)
+      setView(clamp(a - span * 0.3, a + span * 0.7))
+    }
   }
 
   const zoomed = view.x0 > 0 || view.x1 < n
@@ -267,16 +299,18 @@ export default function AllocTimeline({ device, children }) {
 
   return (
     <div className="card">
-      <h3>Active {mode === 'blocks' ? 'allocations' : 'segments'} over the trace</h3>
-      <p className="sub">
+      <div className="h3row">
+        <h3>Active {mode === 'blocks' ? 'allocations' : 'segments'} over the trace</h3>
+        <span className="stats num">
+          {count(n)} events{tl.durationUs ? ` over ${duration(tl.durationUs)}` : ''} · {count(m.count)} {what}s
+          {m.base > 0 && <> ({bytes(m.base)} from before the trace)</>}
+          {' '}· peak allocated <b>{bytes(models.blocks.peak)}</b> · peak reserved <b>{bytes(models.segments.peak)}</b>
+        </span>
+      </div>
+      <p className="sub tight">
         {mode === 'blocks'
-          ? <>Every allocation as a band as tall as its size, stacked in the order it was made — torch&apos;s own <code>memory_viz</code> view. A freed band leaves a gap the ones above slide down into, so the top of the stack is allocated memory and the line above it is what the allocator has reserved.</>
-          : <>Every segment the allocator took from <code>cudaMalloc</code>, stacked the same way: the top of the stack is reserved memory, and the line under it is how much of that live tensors were using.</>}
-      </p>
-      <p className="sub">
-        {count(n)} events{tl.durationUs ? ` spanning ${duration(tl.durationUs)}` : ''} · {count(m.count)} {what}s
-        {m.base > 0 && <> ({bytes(m.base)} made before the trace began)</>}
-        {' '}· peak allocated <b>{bytes(models.blocks.peak)}</b> · peak reserved <b>{bytes(models.segments.peak)}</b>
+          ? <>Each allocation is a band as tall as its size, stacked in the order it was made (torch&apos;s <code>memory_viz</code> view): the top of the stack is allocated memory, the line above it reserved.</>
+          : <>Each segment from <code>cudaMalloc</code>, stacked the same way: the top of the stack is reserved memory, the line under it what live tensors were using.</>}
       </p>
 
       <div className="atl-bar">
@@ -294,13 +328,35 @@ export default function AllocTimeline({ device, children }) {
           <button className={!tipStack ? 'on' : ''} onClick={() => setTipStack(false)}>source line</button>
           <button className={tipStack ? 'on' : ''} onClick={() => setTipStack(true)}>full stack</button>
         </div>
-        <span style={{ flex: 1 }} />
-        {zoomed && (
-          <>
-            <span className="muted num small">events {count(Math.floor(view.x0))}–{count(Math.ceil(view.x1))} of {count(n)}</span>
-            <button className="btn" onClick={() => setView({ x0: 0, x1: n })}>Reset zoom</button>
-          </>
-        )}
+        <div className={`atl-search${match ? ' on' : ''}`}>
+          <input
+            type="search"
+            value={query}
+            placeholder="find address or stack frame…"
+            aria-label="Find allocations by address or stack frame"
+            spellCheck={false}
+            onChange={(e) => { setQuery(e.target.value); setHitAt(-1) }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); stepMatch(e.shiftKey ? -1 : 1) }
+              if (e.key === 'ArrowUp') { e.preventDefault(); stepMatch(-1) }
+              if (e.key === 'Escape') { setQuery(''); setHitAt(-1) }
+            }}
+          />
+          {match && (
+            <span
+              className={`hits num${match.count === 0 ? ' none' : ''}`}
+              title={match.count ? `${count(match.count)} ${what}${match.count === 1 ? '' : 's'} over the trace match, ${bytes(match.bytes)} between them (summed over the trace, not live at once)` : undefined}
+            >
+              {match.count === 0 ? 'no match' : `${hitAt >= 0 ? `${count(hitAt + 1)} of ` : ''}${count(match.count)} ${match.count === 1 ? 'match' : 'matches'}`}
+            </span>
+          )}
+          {match?.count > 0 && (
+            <>
+              <button className="btn mini" onClick={() => stepMatch(-1)} title="Previous match (↑ or shift+Enter)" aria-label="Previous match">↑</button>
+              <button className="btn mini" onClick={() => stepMatch(1)} title="Next match (Enter or ↓): pins it and zooms to its lifetime" aria-label="Next match">↓</button>
+            </>
+          )}
+        </div>
       </div>
 
       <div className="atl" ref={wrapRef} style={fitH ? { height: fitH } : undefined}>
@@ -368,9 +424,32 @@ export default function AllocTimeline({ device, children }) {
         {hovered && <Tip d={hovered} what={what} full={tipStack} at={hover} width={width} height={H} />}
       </div>
 
+      {width > 0 && (
+        <Strip
+          m={m}
+          overlay={overlay}
+          colors={colors}
+          n={n}
+          view={view}
+          onView={setView}
+          ooms={tl.oomEvents}
+          hits={match?.hits ?? null}
+          light={light}
+          lineClass={mode === 'blocks' ? 'res-line' : 'alc-line'}
+          left={PAD.l}
+          w={plotW}
+        />
+      )}
+
       <div className="legend" ref={legendRef}>
         <span><i style={{ background: mode === 'blocks' ? 'var(--line-reserved)' : 'var(--line-allocated)' }} />{overlayName}</span>
         {tl.oomEvents.length > 0 && <span><i style={{ background: 'var(--line-oom)' }} />OOM</span>}
+        {zoomed && (
+          <span className="num">
+            events {count(Math.floor(view.x0))}–{count(Math.ceil(view.x1))} of {count(n)}
+            {' '}<button className="linkish" onClick={() => setView({ x0: 0, x1: n })}>reset zoom</button>
+          </span>
+        )}
         <span className="spacer" style={{ flex: 1 }} />
         {hover && frame ? (
           <span className="num">
@@ -381,7 +460,7 @@ export default function AllocTimeline({ device, children }) {
             pinned {bytes(pin.size)} {what} — details below ↓
           </button>
         ) : (
-          <span className="muted">drag to zoom · ctrl/⌘-scroll to zoom · shift-scroll to pan · double-click to reset · click a band to pin it</span>
+          <span className="muted">drag the chart or the strip under it to zoom · drag the strip's window to pan · ctrl/⌘-scroll to zoom · double-click to reset · click a band to pin it</span>
         )}
       </div>
 
@@ -405,6 +484,137 @@ export default function AllocTimeline({ device, children }) {
         <OomList events={tl.oomEvents} onShow={(i) => zoomTo(i, i + 1, Math.max(MIN_SPAN, n * 0.02))} onHistory={showHistory} />
       )}
       {children}
+    </div>
+  )
+}
+
+/**
+ * The whole trace in a thin strip under the chart, with the part the chart
+ * shows as a window over it: memory_viz's mini-map. Drag across it to show
+ * that range, drag the window to pan, drag its edges to widen or narrow it,
+ * click to centre it, double-click to see everything again. Zooming the chart
+ * itself moves the window, since both draw the same view.
+ *
+ * Rasterised once per trace and size, never per zoom, so dragging costs the
+ * main chart's redraw and nothing else.
+ */
+function Strip({ m, overlay, colors, n, view, onView, ooms, hits, light, lineClass, left, w }) {
+  const canvasRef = useRef(null)
+  const bufRef = useRef(null)
+  const dragRef = useRef(null)
+  const [line, setLine] = useState('')
+  const [cursor, setCursor] = useState('crosshair')
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || w <= 1 || n === 0) { return }
+    const id = requestAnimationFrame(() => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const W = Math.max(1, Math.round(w * dpr)), H = Math.max(1, Math.round(STRIP_H * dpr))
+      const yMax = Math.max(rangeMax(m.totals, 0, n), rangeMax(overlay, 0, n), 1) * 1.08
+      const buf = bufRef.current = rasterize(m, { x0: 0, x1: n, width: W, height: H, yMax, colors, overlay, buf: bufRef.current })
+      if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H }
+      const ctx = canvas.getContext('2d')
+      const img = ctx.createImageData(W, H)
+      const out = new Uint32Array(img.data.buffer)
+      out.set(buf.pix)
+      if (hits) {
+        const dim = dimmer(light)
+        for (let i = 0; i < out.length; i++) {
+          const id = buf.ids[i]
+          if (id > 0 && !hits[id - 1]) { out[i] = dim(out[i]) }
+        }
+      }
+      ctx.putImageData(img, 0, 0)
+      // The other series as a line, in css px like the window drawn over it.
+      let d = ''
+      let last = null
+      for (let c = 0; c < W; c++) {
+        if (buf.sample[c] < 0) { break }
+        const yy = ((1 - buf.overlayMax[c] / yMax) * STRIP_H).toFixed(1)
+        const xx = ((c / W) * w).toFixed(1)
+        if (last === null) { d += `M${xx},${yy}` } else if (yy !== last) { d += `H${xx}V${yy}` }
+        last = yy
+      }
+      if (last !== null) { d += `H${w.toFixed(1)}` }
+      setLine(d)
+    })
+    return () => cancelAnimationFrame(id)
+  }, [m, overlay, colors, n, w, hits, light])
+
+  const evAt = (e) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    return Math.min(n, Math.max(0, ((e.clientX - r.left) / w) * n))
+  }
+  const slop = (6 / Math.max(1, w)) * n // 6 css px either side of an edge
+  const CURSORS = { l: 'ew-resize', r: 'ew-resize', move: 'grab', new: 'crosshair' }
+
+  const onDown = (e) => {
+    if (e.button !== 0) { return }
+    const at = evAt(e)
+    const kind = stripGrab(view, at, slop, n)
+    dragRef.current = { kind, v0: view, e0: at, x0: e.clientX, moved: false }
+    e.currentTarget.setPointerCapture(e.pointerId)
+    setCursor(kind === 'move' ? 'grabbing' : CURSORS[kind])
+  }
+  const onMove = (e) => {
+    const d = dragRef.current
+    const at = evAt(e)
+    if (!d) {
+      const c = CURSORS[stripGrab(view, at, slop, n)]
+      if (c !== cursor) { setCursor(c) }
+      return
+    }
+    if (Math.abs(e.clientX - d.x0) > 2) { d.moved = true }
+    if (d.moved) { onView(stripDrag(d.kind, d.v0, d.e0, at, n)) }
+  }
+  const onUp = (e) => {
+    const d = dragRef.current
+    dragRef.current = null
+    if (!d) { return }
+    if (!d.moved && d.kind !== 'l' && d.kind !== 'r') { onView(stripCentre(d.v0, evAt(e), n)) }
+    setCursor(CURSORS[stripGrab(view, evAt(e), slop, n)])
+  }
+
+  const xOf = (i) => (i / n) * w
+  const xl = xOf(view.x0), xr = xOf(view.x1)
+  const whole = view.x0 <= 0 && view.x1 >= n
+
+  return (
+    <div className="strip" style={{ marginLeft: left, width: w, height: STRIP_H }}>
+      <span className="strip-lbl">whole<br />trace</span>
+      <canvas ref={canvasRef} style={{ width: w, height: STRIP_H }} />
+      <svg
+        className="chart"
+        width={w}
+        height={STRIP_H}
+        style={{ cursor }}
+        onPointerDown={onDown}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        onDoubleClick={() => onView({ x0: 0, x1: n })}
+        role="slider"
+        aria-label="Visible range of the trace"
+        aria-valuemin={0}
+        aria-valuemax={n}
+        aria-valuenow={Math.round(view.x0)}
+        aria-valuetext={`events ${Math.floor(view.x0)} to ${Math.ceil(view.x1)} of ${n}`}
+      >
+        <path className={`ovl ${lineClass}`} d={line} />
+        {ooms.map((o) => (
+          <line key={o.index} className="oom" x1={xOf(o.index + 0.5)} x2={xOf(o.index + 0.5)} y1={0} y2={STRIP_H} />
+        ))}
+        {!whole && (
+          <>
+            <rect className="strip-dim" x={0} y={0} width={Math.max(0, xl)} height={STRIP_H} />
+            <rect className="strip-dim" x={xr} y={0} width={Math.max(0, w - xr)} height={STRIP_H} />
+          </>
+        )}
+        <rect className={`strip-win${whole ? ' whole' : ''}`} x={xl + 0.5} y={0.5} width={Math.max(1, xr - xl - 1)} height={STRIP_H - 1} />
+        {!whole && [xl, xr].map((x, i) => (
+          <rect key={i} className="strip-handle" x={x - 2.5} y={STRIP_H / 2 - 9} width={5} height={18} rx={2} />
+        ))}
+      </svg>
     </div>
   )
 }
@@ -520,12 +730,11 @@ function Detail({ d, what, t0, n, streamNames, onZoom, onHistory, onClose }) {
   )
 }
 
-/** Keep a view inside the trace and no narrower than MIN_SPAN events. */
-function clampView(n, x0, x1) {
-  const span = Math.min(n, Math.max(Math.min(MIN_SPAN, n), x1 - x0))
-  const lo = Math.min(Math.max(0, x0), n - span)
-  return { x0: lo, x1: lo + span }
-}
+
+// On a dark page what steps back fades toward black and what stands out
+// brightens; on a light page the other way round.
+const dimmer = (light) => (light ? (c) => lighten(c, 0.68) : (c) => shade(c, 0.38))
+const popper = (light) => (light ? (c, k) => shade(c, 1 - k * 0.6) : lighten)
 
 function lighten(c, k) {
   const r = c & 0xff, g = (c >>> 8) & 0xff, b = (c >>> 16) & 0xff

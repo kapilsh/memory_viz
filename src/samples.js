@@ -36,21 +36,21 @@ const SAMPLES = [
     title: 'Out of memory',
     blurb: 'Allocating 1 GiB at a time until the card says no, then a second smaller request that also fails. The timeline marks where they fired and the panel shows what was asked for.',
     group: 'typical',
-    look: 'timeline',
+    look: 'overview',
   },
   {
     file: '07-leak.pickle',
     title: 'Leaking activations',
     blurb: 'Every step appends its output to a list that is never cleared. The timeline is the giveaway: a staircase that climbs and never comes back down.',
     group: 'typical',
-    look: 'timeline',
+    look: 'overview',
   },
   {
     file: '17-torch-compile.pickle',
     title: 'torch.compile',
     blurb: 'A training loop under torch.compile, recorded with compile_context=True. Hover a band on the timeline: allocations made inside the compiled graph name their region, and the stack runs from inductor\'s generated code back to the line that called the model.',
     group: 'typical',
-    look: 'timeline',
+    look: 'overview',
   },
   {
     file: '01-inference-clean.pickle',
@@ -106,14 +106,14 @@ const SAMPLES = [
     title: 'Truncated trace',
     blurb: 'Recorded with max_entries far too small, so the ring buffer wrapped and the trace begins mid-run. The curve shape is real; the baseline is shifted and flagged rather than quietly clamped.',
     group: 'edge',
-    look: 'timeline',
+    look: 'overview',
   },
   {
     file: '05-no-trace.pickle',
     title: 'No trace recorded',
     blurb: 'A dump without _record_memory_history. The segment map still works — it is the end state — but there is no history and no allocation stacks to attribute.',
     group: 'edge',
-    look: 'timeline',
+    look: 'overview',
   },
   {
     file: '09-empty.pickle',
@@ -132,10 +132,15 @@ const SAMPLES = [
   },
 ]
 
+/** `04-oom.pickle` -> `oom`: the example's name in its URL (#/example/oom). */
+export const sampleId = (file) => file.replace(/^\d+-/, '').replace(/\.pickle$/, '').toLowerCase()
+
 /** Samples with their measured numbers attached, dropping any whose file went away. */
 export const samples = SAMPLES
   .filter((s) => stats[s.file])
-  .map((s) => ({ ...s, ...stats[s.file] }))
+  .map((s) => ({ ...s, ...stats[s.file], id: sampleId(s.file) }))
+
+export const sampleById = (id) => samples.find((s) => s.id === id) ?? null
 
 export const groups = [
   { id: 'typical', label: 'What a problem looks like' },

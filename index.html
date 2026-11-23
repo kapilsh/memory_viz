@@ -4,6 +4,18 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Theme before first paint (same rule as src/lib/theme.js): a saved
+         choice, else the system setting. -->
+    <script>
+      (function () {
+        var t
+        try { t = localStorage.getItem('oomscope-theme') } catch (e) {}
+        if (t !== 'light' && t !== 'dark') {
+          t = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+        }
+        document.documentElement.dataset.theme = t
+      })()
+    </script>
     <title>oomscope — see what your PyTorch memory snapshot is holding</title>
     <meta name="description" content="Open a PyTorch CUDA memory snapshot in the browser: segment map, fragmentation, live allocations grouped by the line that made them, and memory over the recorded trace." />
     <!-- Google Analytics (GA4). Same measurement ID as the blog: these apps are
