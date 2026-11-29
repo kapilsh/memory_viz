@@ -11,7 +11,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { unpickle } from '../src/lib/unpickle.js'
+import { decodeSnapshot } from '../src/lib/decode.js'
 import { parseSnapshot } from '../src/lib/snapshot.js'
 import { bytes, pct } from '../src/lib/format.js'
 
@@ -29,7 +29,7 @@ for (const f of files) {
   let model
   const t0 = performance.now()
   try {
-    model = parseSnapshot(unpickle(raw))
+    model = parseSnapshot(decodeSnapshot(raw))
   } catch (err) {
     failed++
     console.log(`\n${f}\n  FAILED: ${err.message}`)

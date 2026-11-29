@@ -61,7 +61,7 @@ export function parseSnapshot(raw) {
   if (!looksLikeSnapshot(raw)) {
     throw new SnapshotError(
       'This file decoded, but it is not a memory snapshot: no "segments" list. ' +
-      'Expected the output of torch.cuda.memory._dump_snapshot().',
+      'Expected the output of torch.cuda.memory._dump_snapshot(), or torch.cuda.memory._snapshot() saved as JSON.',
     )
   }
 

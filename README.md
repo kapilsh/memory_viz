@@ -4,7 +4,7 @@
 
 **[www.kapilsharma.dev/oomscope](https://www.kapilsharma.dev/oomscope/)**
 
-Drop in the `.pickle` from `torch.cuda.memory._dump_snapshot()` and get the answer to the
+Drop in the `.pickle` from `torch.cuda.memory._dump_snapshot()` (or the same snapshot as JSON) and get the answer to the
 question you opened it with: **why is the allocator holding 40 GiB when my tensors are 12?**
 
 Nothing to hand? **[Examples](https://www.kapilsharma.dev/oomscope/#/examples)** has sixteen
@@ -98,6 +98,18 @@ torch.cuda.memory._record_memory_history(max_entries=100_000)
 torch.cuda.memory._dump_snapshot("snap.pickle")
 torch.cuda.memory._record_memory_history(enabled=None)
 ```
+
+A snapshot saved as JSON works too, as it does in `memory_viz`:
+
+```python
+import json
+with open("snap.json", "w") as f:
+    json.dump(torch.cuda.memory._snapshot(), f)
+```
+
+It reads the same as the pickle, but it is much bigger: pickle stores each stack frame once and
+JSON writes it out at every use, so the examples here are 30–40× larger as JSON. Past about
+512 MiB a browser cannot hold the file as one string, so for a long run, keep the pickle.
 
 `max_entries` caps a ring buffer. If it wraps, the trace starts mid-run and oomscope says so
 rather than drawing a curve that begins at a lie.

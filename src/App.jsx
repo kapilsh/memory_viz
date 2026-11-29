@@ -185,7 +185,7 @@ export default function App() {
         ref={input}
         type="file"
         multiple
-        accept=".pickle,.pkl,application/octet-stream"
+        accept=".pickle,.pkl,.json,application/octet-stream,application/json"
         onChange={pick}
         style={{ display: 'none' }}
       />
@@ -354,7 +354,7 @@ function DropZone({ over, onPick }) {
       <div className={`drop ${over ? 'over' : ''}`}>
         <h2>Drop a memory snapshot</h2>
         <p>
-          The <code>.pickle</code> written by <code>torch.cuda.memory._dump_snapshot()</code>.
+          The <code>.pickle</code> written by <code>torch.cuda.memory._dump_snapshot()</code>, or the same snapshot saved as JSON.
           It is read in your browser — nothing is uploaded, and nothing in it is executed.
         </p>
         <button className="btn primary" onClick={onPick}>Choose a file</button>

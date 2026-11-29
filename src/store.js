@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-import { unpickle } from './lib/unpickle.js'
+import { decodeSnapshot } from './lib/decode.js'
 import { parseSnapshot } from './lib/snapshot.js'
 import { applyTheme, initialTheme } from './lib/theme.js'
 
@@ -81,7 +81,7 @@ export const useStore = create((set, get) => ({
     try {
       const buffer = file.buffer ?? await file.arrayBuffer()
       const t0 = performance.now()
-      const model = parseSnapshot(unpickle(buffer))
+      const model = parseSnapshot(decodeSnapshot(buffer))
       const entry = {
         id: as.exampleId ? `ex-${as.exampleId}` : newId(),
         name: file.name,
