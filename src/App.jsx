@@ -26,8 +26,8 @@ function openExample(sample, tab) {
         const res = await fetch(`${import.meta.env.BASE_URL}samples/${sample.file}`)
         if (!res.ok) { throw new Error(`the server returned ${res.status}`) }
         const buffer = await res.arrayBuffer()
-        // Land on the view this example is interesting in, unless the link said.
-        await add({ name: sample.file, buffer }, { exampleId: sample.id, title: sample.title, tab: tab ?? sample.look })
+        // Opens on the overview, like any snapshot, unless the link named a tab.
+        await add({ name: sample.file, buffer }, { exampleId: sample.id, title: sample.title, tab })
       } catch (err) {
         useStore.setState({ loading: null, error: `${sample.title}: ${err.message}` })
       } finally {

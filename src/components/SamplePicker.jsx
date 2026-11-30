@@ -10,6 +10,10 @@ import { samples, groups } from '../samples.js'
  * opening three of them. Each is a plain link to the example's own page
  * (#/example/<id>), which fetches the file, so none of this costs anything
  * until a card is picked -- and a card can be opened in a new tab or shared.
+ *
+ * A card names the overview tab, so picking one always starts there, even for
+ * an example that is already open in another tab of the app. (The sidebar's
+ * links name no tab, so switching between open snapshots keeps each one's.)
  */
 export default function SamplePicker() {
   return (
@@ -22,7 +26,7 @@ export default function SamplePicker() {
             <h3>{g.label}</h3>
             <div className="sample-grid">
               {inGroup.map((s) => (
-                <a key={s.file} className="sample" href={hrefFor({ page: 'example', id: s.id })}>
+                <a key={s.file} className="sample" href={hrefFor({ page: 'example', id: s.id, tab: 'overview' })}>
                   <div className="t">
                     {s.title}
                     {s.synthetic && <span className="tag">{s.synthetic === true ? 'synthetic' : s.synthetic}</span>}
