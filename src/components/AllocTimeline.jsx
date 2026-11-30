@@ -3,8 +3,9 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { addr, bytes, bytesTick, count, duration } from '../lib/format.js'
 import { blameFrame, displayStack, frameKey, frameLabel, fxFrame, fxLabel, provenance } from '../lib/frames.js'
 import {
-  clampView, describe, MIN_SPAN, modelsFor, rangeMax, rasterize, searchSlots, slotColors, stripCentre, stripDrag, stripGrab,
+  clampView, describe, MIN_SPAN, modelsFor, rangeMax, searchSlots, slotColors, stripCentre, stripDrag, stripGrab,
 } from '../lib/allocTimeline.js'
+import { rasterLane } from '../lib/rasterClient.js'
 import { useStore } from '../store.js'
 import Stack from './Stack.jsx'
 import Meta from './Meta.jsx'
@@ -56,8 +57,8 @@ export default function AllocTimeline({ device, children }) {
   const legendRef = useRef(null)
   const detailRef = useRef(null)
   const canvasRef = useRef(null)
-  const bufRef = useRef(null)
   const imgRef = useRef(null)
+  const lane = useLane('chart')
   const viewRef = useRef(view)
   useEffect(() => { viewRef.current = view }, [view])
   const dragRef = useRef(null)
@@ -131,30 +132,31 @@ export default function AllocTimeline({ device, children }) {
     return () => el.removeEventListener('wheel', onWheel)
   }, [n])
 
-  // Rasterise on the next frame, so a burst of wheel events costs one draw.
+  // Ask for a frame on the next animation frame, so a burst of wheel events
+  // makes one request. It is drawn in a worker (lib/rasterClient.js) and
+  // arrives a little later; until then the last frame stays up.
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas || width === 0) { return }
+    if (!canvasRef.current || width === 0) { return }
     const id = requestAnimationFrame(() => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       const W = Math.max(1, Math.round(plotW * dpr))
       const Hd = Math.max(1, Math.round(plotH * dpr))
       const a = Math.floor(view.x0), b = Math.ceil(view.x1)
       const yMax = niceCeil(Math.max(rangeMax(m.totals, a, b), rangeMax(overlay, a, b), 1))
-      bufRef.current = rasterize(m, {
-        x0: view.x0, x1: view.x1, width: W, height: Hd, yMax, colors, overlay, buf: bufRef.current,
+      const { x0, x1 } = view
+      lane.draw(m, { x0, x1, width: W, height: Hd, yMax, colors, overlay }, (buf) => {
+        setFrame({ yMax, W, H: Hd, x0, x1, buf })
       })
-      if (canvas.width !== W || canvas.height !== Hd) { canvas.width = W; canvas.height = Hd }
-      setFrame({ yMax, W, H: Hd, x0: view.x0, x1: view.x1, buf: bufRef.current })
     })
     return () => cancelAnimationFrame(id)
-  }, [m, overlay, colors, view.x0, view.x1, width, plotW, plotH])
+  }, [lane, m, overlay, colors, view, width, plotW, plotH])
 
   // Copy the raster to the canvas, lifting the hovered and pinned bands.
   const hoverSlot = hover?.slot ?? null
   useEffect(() => {
     const canvas = canvasRef.current
     if (!frame || !canvas) { return }
+    if (canvas.width !== frame.W || canvas.height !== frame.H) { canvas.width = frame.W; canvas.height = frame.H }
     const ctx = canvas.getContext('2d')
     let img = imgRef.current
     if (!img || img.width !== frame.W || img.height !== frame.H) {
@@ -500,47 +502,59 @@ export default function AllocTimeline({ device, children }) {
  */
 function Strip({ m, overlay, colors, n, view, onView, ooms, hits, light, lineClass, left, w }) {
   const canvasRef = useRef(null)
-  const bufRef = useRef(null)
   const dragRef = useRef(null)
-  const [line, setLine] = useState('')
+  const [strip, setStrip] = useState(null) // { buf, W, H, yMax }
   const [cursor, setCursor] = useState('crosshair')
+  const lane = useLane('strip')
 
+  // Drawn once per trace, colouring and width; a search only changes which
+  // bands are dimmed, which is the cheap copy below, not a redraw.
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas || w <= 1 || n === 0) { return }
+    if (!canvasRef.current || w <= 1 || n === 0) { return }
     const id = requestAnimationFrame(() => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       const W = Math.max(1, Math.round(w * dpr)), H = Math.max(1, Math.round(STRIP_H * dpr))
       const yMax = Math.max(rangeMax(m.totals, 0, n), rangeMax(overlay, 0, n), 1) * 1.08
-      const buf = bufRef.current = rasterize(m, { x0: 0, x1: n, width: W, height: H, yMax, colors, overlay, buf: bufRef.current })
-      if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H }
-      const ctx = canvas.getContext('2d')
-      const img = ctx.createImageData(W, H)
-      const out = new Uint32Array(img.data.buffer)
-      out.set(buf.pix)
-      if (hits) {
-        const dim = dimmer(light)
-        for (let i = 0; i < out.length; i++) {
-          const id = buf.ids[i]
-          if (id > 0 && !hits[id - 1]) { out[i] = dim(out[i]) }
-        }
-      }
-      ctx.putImageData(img, 0, 0)
-      // The other series as a line, in css px like the window drawn over it.
-      let d = ''
-      let last = null
-      for (let c = 0; c < W; c++) {
-        if (buf.sample[c] < 0) { break }
-        const yy = ((1 - buf.overlayMax[c] / yMax) * STRIP_H).toFixed(1)
-        const xx = ((c / W) * w).toFixed(1)
-        if (last === null) { d += `M${xx},${yy}` } else if (yy !== last) { d += `H${xx}V${yy}` }
-        last = yy
-      }
-      if (last !== null) { d += `H${w.toFixed(1)}` }
-      setLine(d)
+      lane.draw(m, { x0: 0, x1: n, width: W, height: H, yMax, colors, overlay }, (buf) => setStrip({ buf, W, H, yMax }))
     })
     return () => cancelAnimationFrame(id)
-  }, [m, overlay, colors, n, w, hits, light])
+  }, [lane, m, overlay, colors, n, w])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || !strip) { return }
+    const { buf, W, H } = strip
+    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H }
+    const ctx = canvas.getContext('2d')
+    const img = ctx.createImageData(W, H)
+    const out = new Uint32Array(img.data.buffer)
+    out.set(buf.pix)
+    if (hits) {
+      const dim = dimmer(light)
+      for (let i = 0; i < out.length; i++) {
+        const id = buf.ids[i]
+        if (id > 0 && !hits[id - 1]) { out[i] = dim(out[i]) }
+      }
+    }
+    ctx.putImageData(img, 0, 0)
+  }, [strip, hits, light])
+
+  // The other series as a line, in css px like the window drawn over it.
+  const line = useMemo(() => {
+    if (!strip) { return '' }
+    const { buf, W, yMax } = strip
+    let d = ''
+    let last = null
+    for (let c = 0; c < W; c++) {
+      if (buf.sample[c] < 0) { break }
+      const yy = ((1 - buf.overlayMax[c] / yMax) * STRIP_H).toFixed(1)
+      const xx = ((c / W) * w).toFixed(1)
+      if (last === null) { d += `M${xx},${yy}` } else if (yy !== last) { d += `H${xx}V${yy}` }
+      last = yy
+    }
+    if (last !== null) { d += `H${w.toFixed(1)}` }
+    return d
+  }, [strip, w])
 
   const evAt = (e) => {
     const r = e.currentTarget.getBoundingClientRect()
@@ -753,6 +767,16 @@ function niceStep(raw) {
     if (pow * k >= raw) { return pow * k }
   }
   return pow * 8
+}
+
+/** One raster lane per mounted chart, let go when it unmounts. */
+function useLane(name) {
+  const [lane] = useState(() => rasterLane(name))
+  useEffect(() => {
+    lane.open()
+    return () => lane.dispose()
+  }, [lane])
+  return lane
 }
 
 /** A little headroom, so the highest band never touches the frame. */

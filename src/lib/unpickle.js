@@ -94,14 +94,19 @@ export class UnpickleError extends Error {}
 export function unpickle(input) {
   const buf = input instanceof Uint8Array ? input : new Uint8Array(input)
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+  const len = buf.length
   const stack = []
   const marks = []
-  const memo = new Map()
+  // The memo is keyed by small consecutive integers, so an array beats a Map
+  // by a wide margin. `memoCount` is Python's len(memo), which MEMOIZE uses as
+  // the next key; it differs from memo.length only if BINPUT left holes.
+  const memo = []
+  let memoCount = 0
   let i = 0
 
   const need = (n) => {
-    if (i + n > buf.length) {
-      throw new UnpickleError(`truncated pickle: wanted ${n} bytes at ${i}, have ${buf.length - i}`)
+    if (i + n > len) {
+      throw new UnpickleError(`truncated pickle: wanted ${n} bytes at ${i}, have ${len - i}`)
     }
   }
   const u8 = () => { need(1); return buf[i++] }
@@ -109,131 +114,178 @@ export function unpickle(input) {
   const i32 = () => { need(4); const v = view.getInt32(i, true); i += 4; return v }
   const u32 = () => { need(4); const v = view.getUint32(i, true); i += 4; return v }
   const u64 = () => { need(8); const v = view.getBigUint64(i, true); i += 8; return Number(v) }
-  const str = (n) => { need(n); const s = utf8.decode(buf.subarray(i, i + n)); i += n; return s }
   const bytes = (n) => { need(n); const b = buf.slice(i, i + n); i += n; return b }
 
+  // Short ASCII strings (dict keys, filenames, function names) are built
+  // directly: going through TextDecoder costs a subarray and a call into the
+  // runtime each time, which dominates for strings this small.
+  const str = (n) => {
+    need(n)
+    if (n <= 64) {
+      let s = ''
+      let k = i
+      const end = i + n
+      for (; k < end; k++) {
+        const c = buf[k]
+        if (c > 0x7f) { break }
+        s += String.fromCharCode(c)
+      }
+      if (k === end) { i = end; return s }
+    }
+    const s = utf8.decode(buf.subarray(i, i + n))
+    i += n
+    return s
+  }
+
   // Little-endian two's-complement integer of arbitrary width (LONG1/LONG4).
-  // Addresses and time_us in a snapshot are ~2^48, comfortably exact as
-  // doubles; BigInt keeps the arithmetic exact up to that conversion so we
-  // never accumulate rounding error while shifting bytes in.
+  // Addresses and time_us in a snapshot are ~2^48-2^51: those are added up
+  // in doubles, which is exact below 2^53. Anything wider (or a negative
+  // value wider than 6 bytes) goes through BigInt so it rounds exactly once.
   const longN = (n) => {
     need(n)
     if (n === 0) { return 0 }
+    const top = buf[i + n - 1]
+    if (n <= 6 || (n === 7 && top < 0x20) || (n === 8 && top === 0 && buf[i + 6] < 0x20)) {
+      let v = 0
+      for (let k = n - 1; k >= 0; k--) { v = v * 256 + buf[i + k] }
+      if (top & 0x80) { v -= 2 ** (8 * n) } // sign-extend; only reachable for n <= 6
+      i += n
+      return v
+    }
     let v = 0n
     for (let k = n - 1; k >= 0; k--) { v = (v << 8n) | BigInt(buf[i + k]) }
-    if (buf[i + n - 1] & 0x80) { v -= 1n << BigInt(8 * n) } // sign-extend
+    if (top & 0x80) { v -= 1n << BigInt(8 * n) }
     i += n
     return Number(v)
   }
 
-  const popMark = () => {
+  const markAt = () => {
     if (marks.length === 0) { throw new UnpickleError(`no MARK on the stack at byte ${i}`) }
-    return stack.splice(marks.pop())
+    return marks.pop()
+  }
+  const popMark = () => stack.splice(markAt())
+  const memoPut = (k) => {
+    if (memo[k] === undefined) { memoCount++ }
+    memo[k] = stack[stack.length - 1]
   }
 
-  for (;;) {
-    need(1)
+  // The case labels are literal numbers, not OP.* lookups, on purpose: V8
+  // turns a switch over constant integers into a jump table, but a switch over
+  // property loads into a chain of comparisons run in order for every opcode.
+  // A large snapshot is tens of millions of opcodes. The names are in OP above.
+  while (i < len) {
     const op = buf[i++]
-
-    if (UNSAFE.has(op)) {
-      throw new UnpickleError(
-        `pickle opcode 0x${op.toString(16)} at byte ${i - 1} builds a Python object. ` +
-        `This file is not a plain memory snapshot, and oomscope will not execute it.`,
-      )
-    }
-
     switch (op) {
-      case OP.PROTO: {
-        const p = u8()
-        if (p > 5) { throw new UnpickleError(`pickle protocol ${p} is newer than 5`) }
+      case 0x68: { // BINGET
+        need(1)
+        const v = memo[buf[i++]]
+        if (v === undefined) { throw new UnpickleError(`memo miss for key ${buf[i - 1]} at byte ${i}`) }
+        stack.push(v)
         break
       }
-      case OP.FRAME: u64(); break // a size hint; we already hold the whole buffer
-      case OP.STOP: {
-        if (stack.length !== 1) {
-          throw new UnpickleError(`STOP with ${stack.length} values on the stack, expected 1`)
-        }
-        return stack[0]
+      case 0x6a: { // LONG_BINGET
+        const k = u32()
+        const v = memo[k]
+        if (v === undefined) { throw new UnpickleError(`memo miss for key ${k} at byte ${i}`) }
+        stack.push(v)
+        break
       }
+      case 0x94: // MEMOIZE
+        if (stack.length === 0) { throw new UnpickleError(`MEMOIZE on an empty stack at byte ${i - 1}`) }
+        memoPut(memoCount)
+        break
+      case 0x71: memoPut(u8()); break // BINPUT
+      case 0x72: memoPut(u32()); break // LONG_BINPUT
 
-      case OP.NONE: stack.push(null); break
-      case OP.NEWTRUE: stack.push(true); break
-      case OP.NEWFALSE: stack.push(false); break
+      case 0x28: marks.push(stack.length); break // MARK
+      case 0x7d: stack.push({}); break // EMPTY_DICT
+      case 0x5d: stack.push([]); break // EMPTY_LIST
+      case 0x29: stack.push([]); break // EMPTY_TUPLE
+      case 0x8f: stack.push(new Set()); break // EMPTY_SET
 
-      case OP.BININT: stack.push(i32()); break
-      case OP.BININT1: stack.push(u8()); break
-      case OP.BININT2: stack.push(u16()); break
-      case OP.LONG1: stack.push(longN(u8())); break
-      case OP.LONG4: stack.push(longN(u32())); break
-      case OP.BINFLOAT: { need(8); stack.push(view.getFloat64(i, false)); i += 8; break } // big-endian
-
-      case OP.SHORT_BINUNICODE: stack.push(str(u8())); break
-      case OP.BINUNICODE: stack.push(str(u32())); break
-      case OP.BINUNICODE8: stack.push(str(u64())); break
-      case OP.SHORT_BINBYTES: stack.push(bytes(u8())); break
-      case OP.BINBYTES: stack.push(bytes(u32())); break
-      case OP.BINBYTES8: case OP.BYTEARRAY8: stack.push(bytes(u64())); break
-
-      case OP.EMPTY_LIST: stack.push([]); break
-      case OP.EMPTY_DICT: stack.push({}); break
-      case OP.EMPTY_TUPLE: stack.push([]); break
-      case OP.EMPTY_SET: stack.push(new Set()); break
-
-      case OP.MARK: marks.push(stack.length); break
-
-      case OP.TUPLE: stack.push(popMark()); break
-      case OP.TUPLE1: stack.push([stack.pop()]); break
-      case OP.TUPLE2: { const b = stack.pop(), a = stack.pop(); stack.push([a, b]); break }
-      case OP.TUPLE3: { const c = stack.pop(), b = stack.pop(), a = stack.pop(); stack.push([a, b, c]); break }
-      case OP.LIST: stack.push(popMark()); break
-      case OP.DICT: {
-        const items = popMark()
+      // SETITEMS / APPENDS / DICT read their items straight off the stack and
+      // then truncate it, rather than splicing them out into a new array.
+      case 0x75: { // SETITEMS
+        const m = markAt()
+        const d = stack[m - 1]
+        for (let k = m; k + 1 < stack.length; k += 2) { d[stack[k]] = stack[k + 1] }
+        stack.length = m
+        break
+      }
+      case 0x65: { // APPENDS
+        const m = markAt()
+        const list = stack[m - 1]
+        for (let k = m; k < stack.length; k++) { list.push(stack[k]) }
+        stack.length = m
+        break
+      }
+      case 0x64: { // DICT
+        const m = markAt()
         const d = {}
-        for (let k = 0; k < items.length; k += 2) { d[items[k]] = items[k + 1] }
+        for (let k = m; k + 1 < stack.length; k += 2) { d[stack[k]] = stack[k + 1] }
+        stack.length = m
         stack.push(d)
         break
       }
-      case OP.FROZENSET: stack.push(new Set(popMark())); break
-
-      case OP.APPEND: { const v = stack.pop(); stack[stack.length - 1].push(v); break }
-      case OP.APPENDS: {
-        const items = popMark()
-        const list = stack[stack.length - 1]
-        for (const v of items) { list.push(v) }
-        break
-      }
-      case OP.ADDITEMS: {
-        const items = popMark()
-        const set = stack[stack.length - 1]
-        for (const v of items) { set.add(v) }
-        break
-      }
-      case OP.SETITEM: {
+      case 0x73: { // SETITEM
         const v = stack.pop(), k = stack.pop()
         stack[stack.length - 1][k] = v
         break
       }
-      case OP.SETITEMS: {
-        const items = popMark()
-        const d = stack[stack.length - 1]
-        for (let k = 0; k < items.length; k += 2) { d[items[k]] = items[k + 1] }
+      case 0x61: { const v = stack.pop(); stack[stack.length - 1].push(v); break } // APPEND
+      case 0x90: { // ADDITEMS
+        const m = markAt()
+        const set = stack[m - 1]
+        for (let k = m; k < stack.length; k++) { set.add(stack[k]) }
+        stack.length = m
         break
       }
+      case 0x6c: stack.push(popMark()); break // LIST
+      case 0x74: stack.push(popMark()); break // TUPLE
+      case 0x91: stack.push(new Set(popMark())); break // FROZENSET
+      case 0x85: stack.push([stack.pop()]); break // TUPLE1
+      case 0x86: { const b = stack.pop(), a = stack.pop(); stack.push([a, b]); break } // TUPLE2
+      case 0x87: { const c = stack.pop(), b = stack.pop(), a = stack.pop(); stack.push([a, b, c]); break } // TUPLE3
 
-      case OP.MEMOIZE: memo.set(memo.size, stack[stack.length - 1]); break
-      case OP.BINPUT: memo.set(u8(), stack[stack.length - 1]); break
-      case OP.LONG_BINPUT: memo.set(u32(), stack[stack.length - 1]); break
-      case OP.BINGET: case OP.LONG_BINGET: {
-        const k = op === OP.BINGET ? u8() : u32()
-        if (!memo.has(k)) { throw new UnpickleError(`memo miss for key ${k} at byte ${i}`) }
-        stack.push(memo.get(k))
+      case 0x4b: stack.push(u8()); break // BININT1
+      case 0x4d: stack.push(u16()); break // BININT2
+      case 0x4a: stack.push(i32()); break // BININT
+      case 0x8a: stack.push(longN(u8())); break // LONG1
+      case 0x8b: stack.push(longN(u32())); break // LONG4
+      case 0x47: { need(8); stack.push(view.getFloat64(i, false)); i += 8; break } // BINFLOAT, big-endian
+
+      case 0x8c: stack.push(str(u8())); break // SHORT_BINUNICODE
+      case 0x58: stack.push(str(u32())); break // BINUNICODE
+      case 0x8d: stack.push(str(u64())); break // BINUNICODE8
+      case 0x43: stack.push(bytes(u8())); break // SHORT_BINBYTES
+      case 0x42: stack.push(bytes(u32())); break // BINBYTES
+      case 0x8e: case 0x96: stack.push(bytes(u64())); break // BINBYTES8, BYTEARRAY8
+
+      case 0x4e: stack.push(null); break // NONE
+      case 0x88: stack.push(true); break // NEWTRUE
+      case 0x89: stack.push(false); break // NEWFALSE
+
+      case 0x95: u64(); break // FRAME: a size hint; we already hold the whole buffer
+      case 0x80: { // PROTO
+        const p = u8()
+        if (p > 5) { throw new UnpickleError(`pickle protocol ${p} is newer than 5`) }
         break
       }
+      case 0x2e: // STOP
+        if (stack.length !== 1) {
+          throw new UnpickleError(`STOP with ${stack.length} values on the stack, expected 1`)
+        }
+        return stack[0]
 
       default:
-        throw new UnpickleError(
-          `unsupported pickle opcode 0x${op.toString(16)} at byte ${i - 1}`,
-        )
+        if (UNSAFE.has(op)) {
+          throw new UnpickleError(
+            `pickle opcode 0x${op.toString(16)} at byte ${i - 1} builds a Python object. ` +
+            `This file is not a plain memory snapshot, and oomscope will not execute it.`,
+          )
+        }
+        throw new UnpickleError(`unsupported pickle opcode 0x${op.toString(16)} at byte ${i - 1}`)
     }
   }
+  throw new UnpickleError(`truncated pickle: ended at byte ${len} without a STOP`)
 }

@@ -26,8 +26,11 @@ export function pct(x) {
   return `${(x * 100).toFixed(x >= 0.1 ? 0 : 1)}%`
 }
 
+// toLocaleString builds a formatter on every call; reusing one is ~50x cheaper,
+// which matters for labels redrawn on every zoom step.
+const COUNT = new Intl.NumberFormat('en-US')
 export function count(n) {
-  return n.toLocaleString('en-US')
+  return COUNT.format(n)
 }
 
 /** Addresses are compared by eye far more often than read, so keep them hex. */

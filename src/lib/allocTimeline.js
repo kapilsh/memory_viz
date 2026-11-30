@@ -153,6 +153,9 @@ export function buildAllocModel(events, segments, mode = 'blocks') {
     peak: 0,
     events,
     colorCache: new Map(),
+    stacks: null, // see stacksOf
+    addr: null, // and these two, see searchSlots
+    hex: null,
   }
   for (let slot = 0; slot < count; slot++) {
     const id = order[slot]
@@ -213,13 +216,17 @@ export function slotColors(m, by, keyOf) {
   if (hit) { return hit }
   const out = new Uint32Array(m.count)
   if (by === 'source') {
+    // Blame is worked out once per distinct stack, not once per band.
+    const { of, stacks } = stacksOf(m)
     const idx = new Map()
-    for (let s = 0; s < m.count; s++) {
-      const key = keyOf(framesOf(m.src[s]))
-      let k = idx.get(key)
-      if (k === undefined) { k = idx.size; idx.set(key, k) }
-      out[s] = PALETTE_RGBA[k % PALETTE_RGBA.length]
+    const colorOf = new Uint32Array(stacks.length)
+    for (let k = 0; k < stacks.length; k++) {
+      const key = keyOf(stacks[k])
+      let c = idx.get(key)
+      if (c === undefined) { c = idx.size; idx.set(key, c) }
+      colorOf[k] = PALETTE_RGBA[c % PALETTE_RGBA.length]
     }
+    for (let s = 0; s < m.count; s++) { out[s] = colorOf[of[s]] }
   } else {
     for (let s = 0; s < m.count; s++) { out[s] = PALETTE_RGBA[s % PALETTE_RGBA.length] }
   }
@@ -229,6 +236,59 @@ export function slotColors(m, by, keyOf) {
 
 function framesOf(src) {
   return src.frames ?? src.block?.frames ?? src.segment?.frames ?? []
+}
+
+// Each frame object gets a small integer id the first time it is seen. The
+// unpickler hands back one object per distinct frame (pickle's memo shares
+// them), so equal ids mean the same frame.
+const FRAME_ID = Symbol('frame id')
+let nextFrameId = 1
+const frameId = (f) => {
+  if (f === null || typeof f !== 'object') { return 0 }
+  return f[FRAME_ID] ?? (f[FRAME_ID] = nextFrameId++)
+}
+
+/**
+ * The model's bands grouped by stack: `of[slot]` indexes `stacks`, one frames
+ * array per distinct stack. A million-allocation trace typically has a few
+ * thousand distinct stacks, so anything that looks at frames (colour by
+ * source, search) does that work per stack and then just looks it up.
+ *
+ * Stacks are compared by frame identity, hashed then checked element by
+ * element, so two stacks that merely print the same are still told apart.
+ * Built once per model.
+ */
+export function stacksOf(m) {
+  if (m.stacks) { return m.stacks }
+  const of = new Int32Array(m.count)
+  const stacks = []
+  const ids = [] // frame ids of each distinct stack
+  const buckets = new Map() // hash -> indices into stacks
+  for (let s = 0; s < m.count; s++) {
+    const frames = framesOf(m.src[s])
+    let h = frames.length | 0
+    for (let k = 0; k < frames.length; k++) { h = Math.imul(h ^ frameId(frames[k]), 0x9e3779b1) }
+    let found = -1
+    const b = buckets.get(h)
+    if (b) {
+      for (const c of b) {
+        const x = ids[c]
+        if (x.length !== frames.length) { continue }
+        let k = 0
+        while (k < x.length && x[k] === frameId(frames[k])) { k++ }
+        if (k === x.length) { found = c; break }
+      }
+    }
+    if (found < 0) {
+      found = stacks.length
+      stacks.push(frames)
+      ids.push(Int32Array.from(frames, frameId))
+      if (b) { b.push(found) } else { buckets.set(h, [found]) }
+    }
+    of[s] = found
+  }
+  m.stacks = { of, stacks }
+  return m.stacks
 }
 
 /** Everything the detail panel says about one band. */
@@ -315,22 +375,28 @@ class Fenwick {
  */
 export function rasterize(m, o) {
   const { x0, x1, width: W, height: H, yMax, colors, overlay } = o
-  let buf = o.buf
-  if (!buf || buf.width !== W || buf.height !== H) {
-    buf = {
-      width: W,
-      height: H,
-      pix: new Uint32Array(W * H),
-      ids: new Int32Array(W * H),
-      sample: new Int32Array(W), // event each column was drawn at
-      stackTop: new Float64Array(W),
-      overlayMax: new Float64Array(W),
-      vals: new Float64Array(m.count),
-      tree: null,
-    }
+  // `buf` carries two kinds of storage between calls: per-band scratch (sized
+  // by the model) and the output arrays (sized by the frame). The raster
+  // worker gives the outputs away with each frame it posts, so either can be
+  // missing and is made again here.
+  const buf = o.buf ?? { width: 0, height: 0, pix: null, vals: null, tree: null }
+  if (!buf.pix || buf.width !== W || buf.height !== H) {
+    buf.width = W
+    buf.height = H
+    buf.pix = new Uint32Array(W * H)
+    buf.ids = new Int32Array(W * H) // slot + 1 per pixel, 0 for empty
+    buf.sample = new Int32Array(W) // event each column was drawn at
+    buf.stackTop = new Float64Array(W)
+    buf.overlayMax = new Float64Array(W)
   }
-  if (buf.vals.length !== m.count) { buf.vals = new Float64Array(m.count) }
-  const { pix, ids, sample, stackTop, overlayMax } = buf
+  if (!buf.vals || buf.vals.length !== m.count) {
+    buf.vals = new Float64Array(m.count)
+    buf.pend = new Float64Array(m.count) // net change per band since the last column
+    buf.seen = new Uint8Array(m.count)
+    buf.touched = new Int32Array(m.count)
+    buf.tree = null
+  }
+  const { pix, ids, sample, stackTop, overlayMax, pend, seen, touched } = buf
   pix.fill(0)
   ids.fill(0)
   sample.fill(-1)
@@ -378,19 +444,41 @@ export function rasterize(m, o) {
     // it the column is the same as the one before, so it is copied rather than
     // looked up again -- and most of a real trace's churn is near the top of
     // the stack, with weights and optimizer state sitting still underneath.
+    // Zoomed out, a column spans hundreds of events, and most of them are
+    // temporaries made and freed inside it. Only the net change per band at
+    // the column's event matters, so changes are summed per band first and
+    // the tree sees each band that moved once; one that came and went inside
+    // the span nets to zero and costs nothing. Sizes are whole numbers below
+    // 2^53, so the sums are exact.
+    let nt = 0
     for (; next <= at; next++) {
       const r = removeAt[next]
       if (r >= 0) {
-        const lo = tree.below(r)
-        if (lo < dirty) { dirty = lo }
-        tree.add(r, -size[r]); total -= size[r]
+        if (!seen[r]) { seen[r] = 1; touched[nt++] = r }
+        pend[r] -= size[r]; total -= size[r]
       }
       const ad = addAt[next]
       if (ad >= 0) {
-        const lo = tree.below(ad)
-        if (lo < dirty) { dirty = lo }
-        tree.add(ad, size[ad]); total += size[ad]
+        if (!seen[ad]) { seen[ad] = 1; touched[nt++] = ad }
+        pend[ad] += size[ad]; total += size[ad]
       }
+    }
+    // Bands stack in slot order, so the lowest height that moved is the
+    // height below the lowest band that changed: one lookup per column.
+    let low = 0x7fffffff
+    for (let k = 0; k < nt; k++) {
+      const sl = touched[k]
+      const d = pend[sl]
+      if (d !== 0) {
+        if (sl < low) { low = sl }
+        for (let i = sl + 1; i <= tn; i += i & -i) { t[i] += d }
+        pend[sl] = 0
+      }
+      seen[sl] = 0
+    }
+    if (low !== 0x7fffffff) {
+      const lo = tree.below(low)
+      if (lo < dirty) { dirty = lo }
     }
     sample[c] = at
     stackTop[c] = total
@@ -438,11 +526,36 @@ export function rasterize(m, o) {
 
 /** The highest of `series` over events [a, b), for fitting the y axis. */
 export function rangeMax(series, a, b) {
+  const lo = Math.max(0, a), hi = Math.min(series.length, b)
   let mx = 0
-  for (let i = Math.max(0, a); i < Math.min(series.length, b); i++) {
-    if (series[i] > mx) { mx = series[i] }
+  if (hi - lo < 4 * BLOCK) {
+    for (let i = lo; i < hi; i++) { if (series[i] > mx) { mx = series[i] } }
+    return mx
   }
+  // Long ranges: the ragged ends one by one, the whole blocks between them
+  // from a table of block maxima. The y axis is refitted on every zoom step,
+  // and zoomed out on a long trace that is millions of events otherwise.
+  const blocks = blockMax(series)
+  const b0 = Math.ceil(lo / BLOCK), b1 = Math.floor(hi / BLOCK)
+  for (let i = lo; i < b0 * BLOCK; i++) { if (series[i] > mx) { mx = series[i] } }
+  for (let k = b0; k < b1; k++) { if (blocks[k] > mx) { mx = blocks[k] } }
+  for (let i = b1 * BLOCK; i < hi; i++) { if (series[i] > mx) { mx = series[i] } }
   return mx
+}
+
+const BLOCK = 1024
+const blockMaxes = new WeakMap()
+function blockMax(series) {
+  let t = blockMaxes.get(series)
+  if (!t) {
+    t = new Float64Array(Math.ceil(series.length / BLOCK))
+    for (let i = 0; i < series.length; i++) {
+      const k = (i / BLOCK) | 0
+      if (series[i] > t[k]) { t[k] = series[i] }
+    }
+    blockMaxes.set(series, t)
+  }
+  return t
 }
 
 // ---- the visible window, shared by the chart and the overview strip -------
@@ -518,17 +631,29 @@ export function searchSlots(m, query) {
   if (isAddr) {
     const hex = q.replace(/^0x/, '')
     const at = Number.parseInt(hex, 16)
+    // Each band's address as hex, made on the first address search and kept:
+    // formatting a number is most of what a search per keystroke costs.
+    if (!m.hex) {
+      m.addr = new Float64Array(m.count).fill(NaN)
+      m.hex = new Array(m.count).fill('')
+      for (let s = 0; s < m.count; s++) {
+        const src = m.src[s]
+        const a = src.addr ?? src.block?.address ?? src.segment?.address
+        if (a != null) { m.addr[s] = a; m.hex[s] = a.toString(16) }
+      }
+    }
+    const { addr, hex: hexOf, size } = m
     for (let s = 0; s < m.count; s++) {
-      const src = m.src[s]
-      const a = src.addr ?? src.block?.address ?? src.segment?.address
-      if (a == null) { continue }
-      if (a.toString(16).includes(hex) || (at >= a && at < a + m.size[s])) { hits[s] = 1 }
+      const a = addr[s]
+      if (a !== a) { continue } // NaN: no address
+      if ((at >= a && at < a + size[s]) || hexOf[s].includes(hex)) { hits[s] = 1 }
     }
   } else {
-    // A stack is mostly frames other stacks share, so each distinct frame is
-    // tested once.
+    // Each distinct frame is tested once, then each distinct stack, so a
+    // keystroke costs a pass over the bands, not over every frame of each.
     const seen = new Map()
     const frameHit = (f) => {
+      if (!f) { return false }
       let v = seen.get(f)
       if (v === undefined) {
         v = `${f.filename ?? ''}:${f.line ?? ''} ${f.name ?? ''} ${f.fx_node_name ?? ''} ${f.fx_node_target ?? ''}`.toLowerCase().includes(q)
@@ -536,10 +661,17 @@ export function searchSlots(m, query) {
       }
       return v
     }
+    const { of, stacks } = stacksOf(m)
+    const stackHit = Uint8Array.from(stacks, (fs) => (fs.some(frameHit) ? 1 : 0))
+    const metaHit = new Map()
     for (let s = 0; s < m.count; s++) {
+      if (stackHit[of[s]]) { hits[s] = 1; continue }
       const src = m.src[s]
       const meta = (typeof src.user_metadata === 'string' && src.user_metadata) || src.block?.metadata || src.segment?.metadata || ''
-      if ((meta && meta.toLowerCase().includes(q)) || framesOf(src).some(frameHit)) { hits[s] = 1 }
+      if (!meta) { continue }
+      let v = metaHit.get(meta)
+      if (v === undefined) { v = meta.toLowerCase().includes(q); metaHit.set(meta, v) }
+      if (v) { hits[s] = 1 }
     }
   }
 

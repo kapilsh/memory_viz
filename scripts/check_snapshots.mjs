@@ -55,7 +55,7 @@ for (const f of files) {
       `  largest free ${bytes(s.largestFreeBlock)}`,
     )
     console.log(
-      `          trace ${tl.hasTrace ? `${tl.points.length} events` : 'NONE'}` +
+      `          trace ${tl.hasTrace ? `${tl.events.length} events` : 'NONE'}` +
       `${tl.truncated ? ' (TRUNCATED)' : ''}` +
       `${tl.oomEvents.length ? `  OOM x${tl.oomEvents.length}` : ''}` +
       `  blame groups ${d.blame.length}`,
@@ -68,7 +68,7 @@ for (const f of files) {
       console.log(
         `          pool (${p.poolId.join(', ')}) ${p.label.padEnd(21)}` +
         ` reserved ${bytes(p.stats.reserved).padStart(9)}  live ${bytes(p.stats.active).padStart(9)}` +
-        `  ${p.timeline.points.length} events -- ${p.evidence}`,
+        `  ${p.timeline.events.length} events -- ${p.evidence}`,
       )
     }
   }

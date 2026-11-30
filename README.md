@@ -128,6 +128,26 @@ narrower question. Three differences do the work:
   total free*, because that ratio — not the free total — is what decides whether your next
   allocation fails.
 
+It is also faster on big snapshots, while drawing more of them: `memory_viz` draws the 15,000
+largest allocations and folds the rest into one summary band, where oomscope's timeline draws
+every allocation.
+Measured in the same headless Chrome on snapshots from a real training run (recorded with
+`scripts/make_big_snapshot.py`, torch's default Python + C++ stacks), against `memory_viz` at
+pytorch commit `d8e03bb`:
+
+| | 100k events (14 MB) | 1M events (147 MB) | 3M events (440 MB) |
+|---|---|---|---|
+| open, to the timeline drawn | **0.14 s** vs 0.35 s | **0.72 s** vs 2.2 s | **1.9 s** vs 6.4 s |
+| allocator state history | **0.04 s** vs 0.76 s | **0.12 s** vs 7.3 s | **0.27 s** vs over 10 min |
+| main thread per zoom step | **8 ms** vs 12–20 ms | **7–9 ms** vs 18–26 ms | **6–7 ms** vs 22–24 ms |
+| main thread per hover, worst | **16 ms** vs 33 ms | **20 ms** vs 109 ms | **17 ms** vs 335 ms |
+| JS heap after opening | **29 MiB** vs 96 MiB | **456 MiB** vs 944 MiB | **1.4 GiB** vs 2.6 GiB |
+
+The timeline is drawn a pixel column at a time from typed arrays, in a worker, so zooming costs
+the pixels on screen rather than the allocations in the trace; stacks are interned once, so
+colouring by source line and searching cost a pass over distinct stacks (a 1M-event trace has a
+few hundred), not over every frame of every allocation.
+
 ## Development
 
 ```bash
@@ -138,6 +158,10 @@ npm test         # the snapshot reader, against fixtures Python wrote
 npm run smoke    # render every view against every shipped sample
 npm run samples  # remeasure src/samples.stats.json from public/samples/
 npm run build    # -> docs/, which CI deploys
+
+# performance: record a big snapshot on a GPU, then time each stage on it
+python scripts/make_big_snapshot.py big-1m.pickle 1000000
+node --max-old-space-size=8000 scripts/bench.mjs big-1m.pickle
 ```
 
 ### Tests

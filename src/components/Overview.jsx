@@ -101,7 +101,7 @@ export default function Overview({ device, model }) {
         <div className="card">
           <h3>Trace</h3>
           <p className="sub">
-            {count(tl.points.length)} recorded events
+            {count(tl.events.length)} recorded events
             {tl.durationUs ? ` over ${(tl.durationUs / 1e6).toFixed(2)}s` : ''}
             {' · '}peak allocated {bytes(tl.peakAllocated)}
             {' · '}peak reserved {bytes(tl.peakReserved)}

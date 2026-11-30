@@ -32,7 +32,7 @@ for (const file of readdirSync(DIR).filter((f) => f.endsWith('.pickle')).sort())
     pools: Math.max(1, ...model.devices.map((x) => x.pools.length)),
     utilisation: d ? d.stats.utilisation : 0,
     fragmentation: d ? d.stats.fragmentation : 0,
-    traceEvents: model.devices.reduce((n, x) => n + x.timeline.points.length, 0),
+    traceEvents: model.devices.reduce((n, x) => n + x.timeline.events.length, 0),
     oomEvents: model.devices.reduce((n, x) => n + x.timeline.oomEvents.length, 0),
     truncated: model.devices.some((x) => x.timeline.truncated),
     hasTrace: model.hasAnyTrace,

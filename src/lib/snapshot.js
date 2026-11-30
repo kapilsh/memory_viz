@@ -313,28 +313,38 @@ function computeStats(segments) {
  */
 function buildTimeline(trace, baseReserved = 0) {
   if (!trace || trace.length === 0) {
-    return { hasTrace: false, points: [], events: [], oomEvents: [], truncated: false }
+    return { hasTrace: false, events: [], oomEvents: [], truncated: false }
   }
 
-  const points = []
+  // One pass, no per-event objects: a trace can be millions of events, and
+  // the views that draw it build their own typed arrays from `events`.
   const oomEvents = []
+  const counts = {}
   let allocated = 0, reserved = baseReserved
   let minAllocated = 0, minReserved = 0
   let peakAllocated = 0, peakReserved = reserved
-  const t0 = trace.find((e) => e.time_us != null)?.time_us ?? 0
+  let t0 = null, tLast = null
 
-  trace.forEach((e, i) => {
-    switch (e.action) {
-      case 'alloc': allocated += e.size ?? 0; break
+  for (let i = 0; i < trace.length; i++) {
+    const e = trace[i]
+    const size = e.size ?? 0
+    const action = e.action
+    counts[action] = (counts[action] ?? 0) + 1
+    if (e.time_us != null) {
+      if (t0 === null) { t0 = e.time_us }
+      tLast = e.time_us
+    }
+    switch (action) {
+      case 'alloc': allocated += size; if (allocated > peakAllocated) { peakAllocated = allocated } break
       // free_requested fires when the tensor dies, free_completed when the
       // block returns to the pool. Counting both would double every free.
-      case 'free_completed': allocated -= e.size ?? 0; break
-      case 'segment_alloc': reserved += e.size ?? 0; break
-      case 'segment_free': reserved -= e.size ?? 0; break
+      case 'free_completed': allocated -= size; if (allocated < minAllocated) { minAllocated = allocated } break
+      case 'segment_alloc': reserved += size; if (reserved > peakReserved) { peakReserved = reserved } break
+      case 'segment_free': reserved -= size; if (reserved < minReserved) { minReserved = reserved } break
       case 'oom':
         oomEvents.push({
           index: i,
-          size: e.size ?? 0,
+          size,
           deviceFree: e.device_free ?? null,
           timeUs: e.time_us ?? null,
           frames: e.frames ?? [],
@@ -343,41 +353,23 @@ function buildTimeline(trace, baseReserved = 0) {
         break
       default: break
     }
-    if (allocated < minAllocated) { minAllocated = allocated }
-    if (reserved < minReserved) { minReserved = reserved }
-    if (allocated > peakAllocated) { peakAllocated = allocated }
-    if (reserved > peakReserved) { peakReserved = reserved }
-    points.push({
-      i,
-      t: e.time_us != null ? e.time_us - t0 : null,
-      allocated,
-      reserved,
-      action: e.action,
-    })
-  })
-
-  const truncated = minAllocated < 0 || minReserved < 0
-  if (truncated) {
-    const shiftA = -minAllocated
-    const shiftR = -minReserved
-    for (const p of points) { p.allocated += shiftA; p.reserved += shiftR }
-    peakAllocated += shiftA
-    peakReserved += shiftR
   }
+
+  // A trace that starts mid-run (the ring buffer wrapped) frees things it
+  // never saw allocated; lift the whole curve so it never goes below zero.
+  const truncated = minAllocated < 0 || minReserved < 0
+  peakAllocated -= minAllocated
+  peakReserved -= minReserved
 
   return {
     hasTrace: true,
-    points,
     events: trace,
     oomEvents,
     truncated,
     peakAllocated,
     peakReserved,
-    durationUs: points.length ? (points[points.length - 1].t ?? 0) : 0,
-    counts: trace.reduce((acc, e) => {
-      acc[e.action] = (acc[e.action] ?? 0) + 1
-      return acc
-    }, {}),
+    durationUs: t0 !== null && tLast !== null ? tLast - t0 : 0,
+    counts,
   }
 }
 

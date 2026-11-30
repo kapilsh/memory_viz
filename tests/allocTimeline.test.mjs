@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path'
 
 import { unpickle } from '../src/lib/unpickle.js'
 import { parseSnapshot } from '../src/lib/snapshot.js'
-import { buildAllocModel, rasterize, slotColors } from '../src/lib/allocTimeline.js'
+import { buildAllocModel, rangeMax, rasterize, slotColors, stacksOf } from '../src/lib/allocTimeline.js'
+import { rasterLane } from '../src/lib/rasterClient.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const SAMPLES = join(here, '..', 'public', 'samples')
@@ -183,4 +184,79 @@ test('search finds bands by address (contained or substring) and by stack frame'
   assert.equal(r.count, 2)
   assert.equal(r.bytes, 4096 + 1024)
   assert.equal(r.hits[slotOf(0x7f0000002000)], 0)
+})
+
+test('zoomed out over churn: temporaries made and freed inside a column change nothing', () => {
+  // A seeded mix of long-lived blocks and short-lived temporaries, so most
+  // pixel columns span many events and many bands that come and go in them.
+  let seed = 7
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31)
+  const ev = []
+  const live = []
+  let addr = 1
+  for (let i = 0; i < 600; i++) {
+    if (live.length && rnd() < 0.45) {
+      const k = rnd() < 0.8 ? live.length - 1 : Math.floor(rnd() * live.length) // mostly the newest
+      const [a, size] = live.splice(k, 1)[0]
+      ev.push({ action: 'free_completed', addr: a, size })
+    } else {
+      const size = 1 + Math.floor(rnd() * 64)
+      live.push([addr, size])
+      ev.push({ action: 'alloc', addr: addr++, size })
+    }
+  }
+  const m = buildAllocModel(ev, [], 'blocks')
+  for (const [x0, x1, width] of [[0, 600, 7], [0, 600, 23], [50, 590, 17], [0, 600, 600], [100, 130, 61]]) {
+    checkRaster(m, { x0, x1, width, height: 96, yMax: m.peak * 1.1 })
+  }
+})
+
+test('rangeMax agrees with a plain scan, short ranges and long', () => {
+  let seed = 3
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31)
+  for (const n of [0, 5, 1024, 4096, 9000]) {
+    const s = Float64Array.from({ length: n }, () => Math.floor(rnd() * 1e9))
+    for (let k = 0; k < 300; k++) {
+      const a = Math.floor(rnd() * (n + 40)) - 20
+      const b = a + Math.floor(rnd() * (n + 40))
+      let want = 0
+      for (let i = Math.max(0, a); i < Math.min(n, b); i++) { if (s[i] > want) { want = s[i] } }
+      assert.equal(rangeMax(s, a, b), want, `n=${n} [${a}, ${b})`)
+    }
+  }
+})
+
+test('stacks are grouped by frame identity, not by how they print', () => {
+  const f1 = { filename: 'a.py', line: 1, name: 'f' }
+  const f2 = { filename: 'b.py', line: 2, name: 'g' }
+  const lookalike = { filename: 'a.py', line: 1, name: 'f' }
+  const ev = [
+    { action: 'alloc', addr: 1, size: 8, frames: [f1, f2] },
+    { action: 'alloc', addr: 2, size: 8, frames: [f1, f2] }, // a different array, same frames
+    { action: 'alloc', addr: 3, size: 8, frames: [lookalike, f2] },
+    { action: 'alloc', addr: 4, size: 8, frames: [f1] },
+    { action: 'alloc', addr: 5, size: 8, frames: [] },
+  ]
+  const { of, stacks } = stacksOf(buildAllocModel(ev, [], 'blocks'))
+  assert.equal(stacks.length, 4)
+  assert.equal(of[0], of[1])
+  assert.equal(new Set(of).size, 4)
+})
+
+test('a raster lane with no worker to hand draws the same frame on the spot', () => {
+  const ev = [
+    { action: 'alloc', addr: 1, size: 100 },
+    { action: 'alloc', addr: 2, size: 50 },
+    { action: 'free_completed', addr: 1, size: 100 },
+  ]
+  const m = buildAllocModel(ev, [], 'blocks')
+  const colors = slotColors(m, 'alloc')
+  const o = { x0: 0, x1: 3, width: 9, height: 16, yMax: 160, colors, overlay: null }
+  let got = null
+  const lane = rasterLane('test')
+  lane.draw(m, o, (frame) => { got = frame })
+  assert.ok(got, 'drawn synchronously')
+  const want = rasterize(m, o)
+  assert.deepEqual([...got.ids], [...want.ids])
+  assert.deepEqual([...got.sample], [...want.sample])
 })

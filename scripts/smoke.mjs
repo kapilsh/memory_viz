@@ -152,7 +152,7 @@ try {
     })
     console.log(
       `ok  ${label.padEnd(34)} ${String(d ? d.segments.length : 0).padStart(3)} seg  ` +
-      `${String(d ? d.timeline.points.length : 0).padStart(5)} ev  ` +
+      `${String(d ? d.timeline.events.length : 0).padStart(5)} ev  ` +
       `${marks.join('  ')}`,
     )
     for (const { pool, out: pout } of pools) {

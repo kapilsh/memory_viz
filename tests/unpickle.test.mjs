@@ -65,3 +65,23 @@ test('refuses trailing garbage', () => {
   const garbage = Buffer.concat([full.subarray(0, full.length - 1), Buffer.from([0xff])])
   assert.throws(() => unpickle(garbage), UnpickleError)
 })
+
+test('LONG1 integers of every width decode exactly, on both the fast and the BigInt path', () => {
+  // PROTO 4, LONG1 <n> <bytes little-endian>, STOP
+  const long1 = (v, n) => {
+    const b = [0x80, 4, 0x8a, n]
+    let x = BigInt.asUintN(8 * n, v)
+    for (let k = 0; k < n; k++) { b.push(Number(x & 0xffn)); x >>= 8n }
+    b.push(0x2e)
+    return new Uint8Array(b)
+  }
+  const cases = [
+    [0n, 0], [1n, 1], [-1n, 1], [127n, 1], [-128n, 1], [255n, 2], [-32769n, 3],
+    [2n ** 47n - 1n, 6], [-(2n ** 47n), 6], [138772641480704n, 6],
+    [1789995997101492n, 7], [2n ** 53n - 1n, 7], [2n ** 53n, 7], [2n ** 54n + 3n, 7], [-(2n ** 50n), 7],
+    [2n ** 52n + 1n, 8], [2n ** 63n - 1n, 8], [-(2n ** 62n) - 5n, 8], [2n ** 70n + 1n, 9],
+  ]
+  for (const [v, n] of cases) {
+    assert.equal(unpickle(long1(v, n)), Number(v), `${v} in ${n} bytes`)
+  }
+})
