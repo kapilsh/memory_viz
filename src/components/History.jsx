@@ -364,11 +364,11 @@ function Strip({ models, n, t, ooms, onPick }) {
     }
     const yOf = (v) => Hd - (v / yMax) * Hd
     ctx.clearRect(0, 0, W, Hd)
-    ctx.fillStyle = css.getPropertyValue('--blk-active').trim() || '#76b900'
+    ctx.fillStyle = css.getPropertyValue('--blk-active').trim() || '#ee4c2c'
     ctx.globalAlpha = 0.55
     for (let col = 0; col < W; col++) { const y = yOf(colA[col]); ctx.fillRect(col, y, 1, Hd - y) }
     ctx.globalAlpha = 1
-    ctx.strokeStyle = css.getPropertyValue('--line-reserved').trim() || '#3987e5'
+    ctx.strokeStyle = css.getPropertyValue('--line-reserved').trim() || '#4a90e2'
     ctx.lineWidth = dpr
     ctx.beginPath()
     for (let col = 0; col < W; col++) { const y = yOf(colR[col]); if (col === 0) { ctx.moveTo(0, y) } else { ctx.lineTo(col, y) } }

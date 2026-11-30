@@ -22,7 +22,7 @@ const PAD = { t: 26, b: 8 }
 /**
  * The allocator as a graph: device -> pool -> free list -> segment -> the code
  * holding it. Column heights are bytes, and each ribbon is split into live
- * (green) and cached (grey), so the place free memory is stuck is the place
+ * (orange) and cached (grey), so the place free memory is stuck is the place
  * the grey ribbons pile up.
  *
  * Click any node to follow its bytes through the whole chain; the panel under

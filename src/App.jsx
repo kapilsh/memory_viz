@@ -294,7 +294,7 @@ function Mark() {
         <rect x="6" y="13.75" width="20" height="4.5" rx="1.6" />
         <rect x="6" y="20.5" width="20" height="4.5" rx="1.6" />
       </g>
-      <g fill="var(--nv-green)">
+      <g fill="var(--brand)">
         <rect x="6" y="7" width="13.5" height="4.5" rx="1.6" />
         <rect x="21" y="7" width="5" height="4.5" rx="1.6" />
         <rect x="6" y="13.75" width="4.5" height="4.5" rx="1.6" />

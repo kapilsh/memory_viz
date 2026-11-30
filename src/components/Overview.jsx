@@ -350,7 +350,7 @@ function Diagnosis({ device, onTab, onHistory }) {
               <td style={{ width: 4, padding: 0 }}>
                 <div style={{
                   width: 3, height: '100%', minHeight: 34, borderRadius: 2,
-                  background: f.tone === 'bad' ? 'var(--error)' : f.tone === 'warn' ? 'var(--warn)' : f.tone === 'good' ? 'var(--nv-green)' : 'var(--border-strong)',
+                  background: f.tone === 'bad' ? 'var(--error)' : f.tone === 'warn' ? 'var(--warn)' : f.tone === 'good' ? 'var(--good)' : 'var(--border-strong)',
                 }} />
               </td>
               <td>
