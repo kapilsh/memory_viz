@@ -19,7 +19,7 @@ const ROOT = process.cwd()
 const SRC = join(ROOT, 'src')
 // Build inside the repo so that react / react-dom, which we deliberately leave
 // unbundled, resolve through the repo's own node_modules at import time.
-const WORK = join(ROOT, 'node_modules', '.oomscope-smoke')
+const WORK = join(ROOT, 'node_modules', '.memory-viz-smoke')
 
 const ENTRY = `
 import { renderToStaticMarkup } from 'react-dom/server'

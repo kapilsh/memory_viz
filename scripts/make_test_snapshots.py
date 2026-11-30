@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a suite of memory snapshots for exercising oomscope.
+"""Generate a suite of memory snapshots for exercising memory viz.
 
     python3 scripts/make_test_snapshots.py            # all of them
     python3 scripts/make_test_snapshots.py fragmented # just one

@@ -9,14 +9,14 @@
     <script>
       (function () {
         var t
-        try { t = localStorage.getItem('oomscope-theme') } catch (e) {}
+        try { t = localStorage.getItem('memory-viz-theme') || localStorage.getItem('oomscope-theme') } catch (e) {}
         if (t !== 'light' && t !== 'dark') {
           t = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
         }
         document.documentElement.dataset.theme = t
       })()
     </script>
-    <title>oomscope — see what your PyTorch memory snapshot is holding</title>
+    <title>memory viz — see what your PyTorch memory snapshot is holding</title>
     <meta name="description" content="Open a PyTorch CUDA memory snapshot in the browser: segment map, fragmentation, live allocations grouped by the line that made them, and memory over the recorded trace." />
     <!-- Google Analytics (GA4). Same measurement ID as the blog: these apps are
          separate repos, but they publish to paths under the same origin

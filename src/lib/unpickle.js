@@ -281,7 +281,7 @@ export function unpickle(input) {
         if (UNSAFE.has(op)) {
           throw new UnpickleError(
             `pickle opcode 0x${op.toString(16)} at byte ${i - 1} builds a Python object. ` +
-            `This file is not a plain memory snapshot, and oomscope will not execute it.`,
+            `This file is not a plain memory snapshot, and memory viz will not execute it.`,
           )
         }
         throw new UnpickleError(`unsupported pickle opcode 0x${op.toString(16)} at byte ${i - 1}`)

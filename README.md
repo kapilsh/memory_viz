@@ -1,13 +1,13 @@
-# oomscope
+# memory viz
 
 *See what your PyTorch memory snapshot is actually holding.*
 
-**[www.kapilsharma.dev/oomscope](https://www.kapilsharma.dev/oomscope/)**
+**[www.kapilsharma.dev/memory_viz](https://www.kapilsharma.dev/memory_viz/)**
 
 Drop in the `.pickle` from `torch.cuda.memory._dump_snapshot()` (or the same snapshot as JSON) and get the answer to the
 question you opened it with: **why is the allocator holding 40 GiB when my tensors are 12?**
 
-Nothing to hand? **[Examples](https://www.kapilsharma.dev/oomscope/#/examples)** has sixteen
+Nothing to hand? **[Examples](https://www.kapilsharma.dev/memory_viz/#/examples)** has sixteen
 real captures to pick from — a leak, a fragmented heap, a genuine OOM, the same run with
 `expandable_segments` on, CUDA graphs, `MemPool`s and pools named with `user_metadata` — each
 with its own link (`#/example/oom`, say), opening on the view it is interesting in.
@@ -27,8 +27,8 @@ Everything runs in the browser. The file is never uploaded, and nothing inside i
 | **Segments** | The memory map: every segment `cudaMalloc` handed over, drawn to scale, block by block. A row that is mostly grey with orange specks is a segment that can neither be released nor reused. Click any block for the stack that allocated it. |
 | **Structure** | The allocator's own hierarchy as a graph: device → pool → free list (pool × large/small × stream, the set a request can actually reuse from) → segment → the line of code holding it. Heights are bytes, ribbons split live from cached. Click any node to follow its bytes through; a segment opens its blocks, a block its stack, a source every segment it pins. |
 | **Allocations** | Every live block grouped by the line in *your* code that made it. This is usually where the investigation ends. |
-| **Overview: the timeline** | Every allocation (or segment) over the recorded trace as its own band, stacked the way torch's `memory_viz` draws its active memory timeline, with reserved drawn over it and OOM events marked. A step up in reserved that never comes back down, while the stack stays flat, is fragmentation happening in front of you. Drag or ctrl/⌘-scroll to zoom; or, as in `memory_viz`, use the whole-trace strip under the chart — drag across it to show that range, drag its window to pan or its edges to resize, and it follows whatever the chart is showing. Search by address (one inside a block finds the block) or by stack frame, file, function or metadata: what matches stays in colour, and Enter steps through the matches, pinning each. Hover for the line or the full stack that made a band; click to pin it with its lifetime; colour by allocation or by source line. It is rasterised per pixel rather than drawn as one polygon per allocation, so a million-event trace stays interactive with nothing summarised away. Snapshots recorded with `compile_context=True` show the compiled region each band came from; with FX traces, the graph node and the model line behind generated code; for a backward-pass allocation, the forward-pass stack that created its tensor. |
-| **History** | The allocator's state at any event, like `memory_viz`'s allocator state history: pick an event (or scrub the strip, or step with the arrow keys) and every segment and block is drawn as it stood right after it. Jump in from an OOM to see what was free, and in what pieces, when the request failed — or from a pinned band to see where it landed. Rebuilt in one backward pass from the snapshot, so stepping costs a scan, not a replay. |
+| **Overview: the timeline** | Every allocation (or segment) over the recorded trace as its own band, stacked the way PyTorch's `memory_viz` draws its active memory timeline, with reserved drawn over it and OOM events marked. A step up in reserved that never comes back down, while the stack stays flat, is fragmentation happening in front of you. Drag or ctrl/⌘-scroll to zoom; or, as in `memory_viz`, use the whole-trace strip under the chart — drag across it to show that range, drag its window to pan or its edges to resize, and it follows whatever the chart is showing. Search by address (one inside a block finds the block) or by stack frame, file, function or metadata: what matches stays in colour, and Enter steps through the matches, pinning each. Hover for the line or the full stack that made a band; click to pin it with its lifetime; colour by allocation or by source line. It is rasterised per pixel rather than drawn as one polygon per allocation, so a million-event trace stays interactive with nothing summarised away. Snapshots recorded with `compile_context=True` show the compiled region each band came from; with FX traces, the graph node and the model line behind generated code; for a backward-pass allocation, the forward-pass stack that created its tensor. |
+| **History** | The allocator's state at any event, like PyTorch's `memory_viz` allocator state history: pick an event (or scrub the strip, or step with the arrow keys) and every segment and block is drawn as it stood right after it. Jump in from an OOM to see what was free, and in what pieces, when the request failed — or from a pinned band to see where it landed. Rebuilt in one backward pass from the snapshot, so stepping costs a scan, not a replay. |
 
 ## Private pools
 
@@ -39,7 +39,7 @@ picker appears under the tabs and every view — numbers, segment map, blame, ti
 narrowed to one pool. The overview adds a per-pool table and calls out memory that is free but
 walled off.
 
-The snapshot records a pool's id and nothing else about it, so oomscope says how it decided what
+The snapshot records a pool's id and nothing else about it, so memory viz says how it decided what
 each pool is:
 
 | Pool | How it is recognised |
@@ -52,7 +52,7 @@ each pool is:
 | MemPool | any other `(0, N)`. NCCL / symmetric pools built as `MemPool(allocator, symmetric=True)` are indistinguishable from this |
 
 How a pool's timeline is split depends on the torch that recorded it. Newer torch (2.16 nightlies
-on) stamps a `pool_id` on every trace event, and oomscope uses it as is. Older traces carry no
+on) stamps a `pool_id` on every trace event, and memory viz uses it as is. Older traces carry no
 pool id, so each event is placed by address inside a segment that survives to the snapshot,
 after that segment's own `segment_alloc`. That is close to exact for private pools, whose
 segments live as long as their owner; events in segments released before the snapshot are
@@ -72,7 +72,7 @@ torch.cuda.memory._annotate_tensor(slots[0], "prefetched first")   # a note, aft
 ```
 
 The string lands as `user_metadata` on trace events only — never on segments or blocks — so
-oomscope replays the trace to carry it onto what is alive at the snapshot: every live block shows
+memory viz replays the trace to carry it onto what is alive at the snapshot: every live block shows
 the metadata of the `alloc` that made it plus any annotations, every segment the metadata of its
 `segment_alloc`. A pool whose events carry a JSON object with a `pool` (or `name`) field is shown
 by that name; any other string is shown as written, on pools, segments, blocks, allocation
@@ -99,7 +99,7 @@ torch.cuda.memory._dump_snapshot("snap.pickle")
 torch.cuda.memory._record_memory_history(enabled=None)
 ```
 
-A snapshot saved as JSON works too, as it does in `memory_viz`:
+A snapshot saved as JSON works too, as it does in PyTorch's `memory_viz`:
 
 ```python
 import json
@@ -111,7 +111,7 @@ It reads the same as the pickle, but it is much bigger: pickle stores each stack
 JSON writes it out at every use, so the examples here are 30–40× larger as JSON. Past about
 512 MiB a browser cannot hold the file as one string, so for a long run, keep the pickle.
 
-`max_entries` caps a ring buffer. If it wraps, the trace starts mid-run and oomscope says so
+`max_entries` caps a ring buffer. If it wraps, the trace starts mid-run and memory viz says so
 rather than drawing a curve that begins at a lie.
 
 ## Why not the built-in viewer
@@ -121,15 +121,15 @@ what it does: every allocation as its own rectangle, faithfully. This one is poi
 narrower question. Three differences do the work:
 
 - **Stacks are filtered.** A captured stack is ~50 frames, of which ~45 are the allocator, the
-  dispatcher, autograd codegen and CPython's eval loop. oomscope classifies each frame as your
+  dispatcher, autograd codegen and CPython's eval loop. memory viz classifies each frame as your
   code / an installed package / runtime, and blames the innermost frame you can actually change.
 - **Allocations are grouped.** "3,000 live blocks" becomes "the optimizer, 98 MiB, 96 blocks".
 - **The numbers are interpreted.** Fragmentation is reported as *the largest free block against
   total free*, because that ratio — not the free total — is what decides whether your next
   allocation fails.
 
-It is also faster on big snapshots, while drawing more of them: `memory_viz` draws the 15,000
-largest allocations and folds the rest into one summary band, where oomscope's timeline draws
+It is also faster on big snapshots, while drawing more of them: PyTorch's `memory_viz` draws the 15,000
+largest allocations and folds the rest into one summary band, where this one's timeline draws
 every allocation.
 Measured in the same headless Chrome on snapshots from a real training run (recorded with
 `scripts/make_big_snapshot.py`, torch's default Python + C++ stacks), against `memory_viz` at

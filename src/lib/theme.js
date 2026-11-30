@@ -4,12 +4,15 @@
 // index.html sets data-theme on <html> before the first paint, with the same
 // rule as `initialTheme`, so a light-mode visitor never sees a dark flash.
 
-const KEY = 'oomscope-theme'
+const KEY = 'memory-viz-theme'
+// What the key was called while the app was named oomscope: still read, so a
+// choice made then is not lost. Writes go to KEY only.
+const OLD_KEY = 'oomscope-theme'
 const query = () => (typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: light)') : null)
 
 function saved() {
   try {
-    const t = localStorage.getItem(KEY)
+    const t = localStorage.getItem(KEY) ?? localStorage.getItem(OLD_KEY)
     return t === 'light' || t === 'dark' ? t : null
   } catch {
     return null

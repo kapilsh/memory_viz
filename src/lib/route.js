@@ -6,7 +6,7 @@
 //   #/snapshot/<id>[/<tab>]      a file the visitor opened (this tab only)
 //
 // The hash rather than the path because the site is static (GitHub Pages):
-// /oomscope/example/oom would be a 404 before any of this code ran.
+// /memory_viz/example/oom would be a 404 before any of this code ran.
 
 import { useSyncExternalStore } from 'react'
 

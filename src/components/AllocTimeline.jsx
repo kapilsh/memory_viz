@@ -311,7 +311,7 @@ export default function AllocTimeline({ device, children }) {
       </div>
       <p className="sub tight">
         {mode === 'blocks'
-          ? <>Each allocation is a band as tall as its size, stacked in the order it was made (torch&apos;s <code>memory_viz</code> view): the top of the stack is allocated memory, the line above it reserved.</>
+          ? <>Each allocation is a band as tall as its size, stacked in the order it was made (PyTorch&apos;s <code>memory_viz</code> view): the top of the stack is allocated memory, the line above it reserved.</>
           : <>Each segment from <code>cudaMalloc</code>, stacked the same way: the top of the stack is reserved memory, the line under it what live tensors were using.</>}
       </p>
 

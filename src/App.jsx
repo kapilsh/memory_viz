@@ -88,7 +88,7 @@ export default function App() {
   }, [activeId, tab])
 
   useEffect(() => {
-    document.title = active ? `${fileName} — oomscope` : 'oomscope — see what your PyTorch memory snapshot is holding'
+    document.title = active ? `${fileName} — memory viz` : 'memory viz — see what your PyTorch memory snapshot is holding'
   }, [active, fileName])
 
   // Views that are one graph or one table fit the window and scroll inside
@@ -164,7 +164,7 @@ export default function App() {
         )}
         <a className="brand" href="#/">
           <Mark />
-          oom<span>scope</span>
+          memory<span>viz</span>
         </a>
         <div className="tagline">see what your PyTorch memory snapshot is actually holding</div>
         <div className="spacer" />
@@ -233,7 +233,7 @@ export default function App() {
 
           <footer>
             <span className="spacer" style={{ flex: 1 }} />
-            <a href="https://github.com/kapilsh/oomscope">source</a>
+            <a href="https://github.com/kapilsh/memory_viz">source</a>
             <a href="https://www.kapilsharma.dev/">kapilsharma.dev</a>
           </footer>
         </div>

@@ -154,7 +154,7 @@ function HistoryView({ device }) {
     <div className="card fill hist">
       <h3>Allocator state at event {count(t)}{t === n - 1 ? ' — the snapshot' : ''}</h3>
       <p className="sub">
-        Every segment and block as it stood right after the event picked on the left — torch&apos;s
+        Every segment and block as it stood right after the event picked on the left — PyTorch&apos;s
         {' '}<code>memory_viz</code> &ldquo;allocator state history&rdquo;. Step with the arrow keys, scrub the strip,
         or jump here from an OOM or a pinned band on the Overview's timeline. Rebuilt by undoing the trace from the snapshot.
       </p>
